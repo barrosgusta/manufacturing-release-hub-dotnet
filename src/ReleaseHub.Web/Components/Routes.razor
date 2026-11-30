@@ -1,0 +1,11 @@
+<Router AppAssembly="typeof(WebEntryPoint).Assembly">
+    <Found Context="route">
+        <RouteView RouteData="@route" />
+    </Found>
+    <NotFound>
+        <main class="shell">
+            <h1>Page not found</h1>
+            <a href="/">Go to the release workspace</a>
+        </main>
+    </NotFound>
+</Router>

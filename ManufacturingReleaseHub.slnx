@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/ReleaseHub.Core/ReleaseHub.Core.csproj" />
+  <Project Path="src/ReleaseHub.MockErp/ReleaseHub.MockErp.csproj" />
+  <Project Path="src/ReleaseHub.Web/ReleaseHub.Web.csproj" />
+  <Project Path="src/ReleaseHub.Worker/ReleaseHub.Worker.csproj" />
+  <Project Path="tests/ReleaseHub.IntegrationTests/ReleaseHub.IntegrationTests.csproj" />
+</Solution>

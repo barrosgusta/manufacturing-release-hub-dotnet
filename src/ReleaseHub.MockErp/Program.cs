@@ -1,0 +1,132 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using ReleaseHub;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddDbContext<ErpDb>((services, options) =>
+{
+    var connection = services.GetRequiredService<IConfiguration>().GetConnectionString("erpdb")
+        ?? throw new InvalidOperationException("Set ConnectionStrings__erpdb to the dedicated demo ERP database.");
+    options.UseNpgsql(connection);
+});
+var app = builder.Build();
+
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<ErpDb>();
+    await db.Database.EnsureCreatedAsync();
+}
+
+app.MapGet("/health", () => Results.Ok());
+app.MapGet("/api/assemblies/{id}", async (string id, ErpDb db, CancellationToken ct) =>
+{
+    var record = await db.Assemblies.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+    return record is null
+        ? Results.NotFound()
+        : Results.Ok(new ErpAssembly(record.Id, record.Version, ErpDb.ReadLines(record)));
+});
+app.MapGet("/api/assemblies/{id}/receipts", async (string id, ErpDb db, CancellationToken ct) =>
+    await db.Receipts.AsNoTracking().Where(x => x.AssemblyId == id).OrderBy(x => x.Version)
+        .Select(x => new ErpReceipt(x.ReleaseId, x.Revision, x.Version)).ToListAsync(ct));
+
+app.MapPost("/api/assemblies/{id}/publishes", async (
+    string id, ErpPublishRequest request, ErpDb db, IConfiguration configuration, CancellationToken ct) =>
+{
+    // Serializing writers on the assembly row makes both the version check and
+    // receipt lookup atomic with respect to another publisher.
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var records = await db.Assemblies.FromSql($"""
+        SELECT * FROM erp_assemblies WHERE "Id" = {id} FOR UPDATE
+        """).ToListAsync(ct);
+    var assembly = records.SingleOrDefault();
+    if (assembly is null)
+        return Results.NotFound();
+
+    var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, JsonSerializerOptions.Web)));
+    var existing = await db.Receipts.FindAsync([request.ReleaseId], ct);
+    if (existing is not null)
+    {
+        if (existing.AssemblyId != id || existing.RequestHash != hash)
+            return Results.Conflict();
+        return Results.Ok(new ErpReceipt(existing.ReleaseId, existing.Revision, existing.Version));
+    }
+
+    if (assembly.Version != request.ExpectedVersion || request.Lines is null)
+        return Results.Conflict();
+
+    var manualLines = ErpDb.ReadLines(assembly).Where(x => !x.ManagedByImport).OrderBy(x => x.Id, StringComparer.Ordinal);
+    var proposedManualLines = request.Lines.Where(x => !x.ManagedByImport).OrderBy(x => x.Id, StringComparer.Ordinal);
+    if (!manualLines.SequenceEqual(proposedManualLines) ||
+        request.Lines.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != request.Lines.Count)
+        return Results.UnprocessableEntity();
+
+    assembly.Version++;
+    assembly.LinesJson = JsonSerializer.Serialize(request.Lines, JsonSerializerOptions.Web);
+    db.Receipts.Add(new SavedReceipt
+    {
+        ReleaseId = request.ReleaseId,
+        AssemblyId = id,
+        RequestHash = hash,
+        Revision = request.Revision,
+        Version = assembly.Version
+    });
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
+
+    if (configuration.GetValue<bool>("Erp:FailFirstAck"))
+        return Results.Problem("Synthetic acknowledgement failure after commit.", statusCode: 503);
+
+    return Results.Ok(new ErpReceipt(request.ReleaseId, request.Revision, assembly.Version));
+});
+
+await app.RunAsync();
+
+public sealed class MockErpEntryPoint;
+
+public sealed class ErpDb(DbContextOptions<ErpDb> options) : DbContext(options)
+{
+    public DbSet<AssemblyRow> Assemblies => Set<AssemblyRow>();
+    public DbSet<SavedReceipt> Receipts => Set<SavedReceipt>();
+
+    protected override void OnModelCreating(ModelBuilder model)
+    {
+        model.Entity<AssemblyRow>(entity =>
+        {
+            entity.ToTable("erp_assemblies");
+            entity.Property(x => x.LinesJson).HasColumnType("jsonb");
+            entity.HasData(new AssemblyRow
+            {
+                Id = DemoData.AssemblyId,
+                Version = DemoData.InitialAssembly.Version,
+                LinesJson = JsonSerializer.Serialize(DemoData.InitialAssembly.Lines, JsonSerializerOptions.Web)
+            });
+        });
+        model.Entity<SavedReceipt>(entity =>
+        {
+            entity.ToTable("erp_receipts");
+            entity.HasKey(x => x.ReleaseId);
+            entity.HasIndex(x => new { x.AssemblyId, x.Version }).IsUnique();
+            entity.HasOne<AssemblyRow>().WithMany().HasForeignKey(x => x.AssemblyId);
+        });
+    }
+
+    public static IReadOnlyList<ErpLine> ReadLines(AssemblyRow row) =>
+        JsonSerializer.Deserialize<ErpLine[]>(row.LinesJson, JsonSerializerOptions.Web)!;
+}
+
+public sealed class AssemblyRow
+{
+    public required string Id { get; init; }
+    public int Version { get; set; }
+    public required string LinesJson { get; set; }
+}
+
+public sealed class SavedReceipt
+{
+    public Guid ReleaseId { get; init; }
+    public required string AssemblyId { get; init; }
+    public required string RequestHash { get; init; }
+    public required string Revision { get; init; }
+    public int Version { get; init; }
+}

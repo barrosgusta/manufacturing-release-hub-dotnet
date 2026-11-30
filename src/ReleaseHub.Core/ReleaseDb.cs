@@ -1,0 +1,74 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace ReleaseHub;
+
+public sealed class ReleaseDb(DbContextOptions<ReleaseDb> options) : DbContext(options)
+{
+    public DbSet<Release> Releases => Set<Release>();
+    public DbSet<PublishJob> PublishJobs => Set<PublishJob>();
+    public DbSet<PublishAttempt> PublishAttempts => Set<PublishAttempt>();
+
+    protected override void OnModelCreating(ModelBuilder model)
+    {
+        model.Entity<Release>(entity =>
+        {
+            entity.ToTable("releases");
+            entity.Property(x => x.PlanJson).HasColumnType("jsonb");
+            entity.Property(x => x.AssemblyId).HasMaxLength(50);
+            entity.Property(x => x.Revision).HasMaxLength(50);
+        });
+        model.Entity<PublishJob>(entity =>
+        {
+            entity.ToTable("publish_jobs");
+            entity.HasKey(x => x.ReleaseId);
+            entity.HasOne<Release>().WithOne().HasForeignKey<PublishJob>(x => x.ReleaseId);
+            entity.Property(x => x.State).HasConversion<string>().HasMaxLength(24);
+            entity.HasIndex(x => new { x.State, x.NextAttemptAt });
+        });
+        model.Entity<PublishAttempt>(entity =>
+        {
+            entity.ToTable("publish_attempts");
+            entity.HasKey(x => new { x.ReleaseId, x.Number });
+            entity.HasOne<PublishJob>().WithMany().HasForeignKey(x => x.ReleaseId);
+        });
+    }
+}
+
+public sealed class Release
+{
+    public Guid Id { get; init; }
+    public required string AssemblyId { get; init; }
+    public required string Revision { get; init; }
+    public required string PlanJson { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+    public string? ApprovedBy { get; set; }
+    public DateTimeOffset? ApprovedAt { get; set; }
+}
+
+public enum PublishState { Pending, Publishing, Published, Failed }
+
+public sealed class PublishJob
+{
+    public Guid ReleaseId { get; init; }
+    public PublishState State { get; set; }
+    public DateTimeOffset NextAttemptAt { get; set; }
+    public Guid? LeaseToken { get; set; }
+    public DateTimeOffset? LeaseUntil { get; set; }
+    public int AttemptCount { get; set; }
+    public int? ErpVersion { get; set; }
+    public string? Error { get; set; }
+}
+
+public sealed class PublishAttempt
+{
+    public Guid ReleaseId { get; init; }
+    public int Number { get; init; }
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset? FinishedAt { get; set; }
+    public string Outcome { get; set; } = "Started";
+    public string? Detail { get; set; }
+}
+
+public sealed record ReleaseDetails(Guid Id, string AssemblyId, string Revision, PublishPlan Plan,
+    DateTimeOffset CreatedAt, string? ApprovedBy, DateTimeOffset? ApprovedAt, string Status,
+    int? ErpVersion, string? Error, IReadOnlyList<PublishAttempt> Attempts);

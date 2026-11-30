@@ -1,0 +1,263 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+@inject ReleaseService Releases
+@inject NavigationManager Navigation
+
+<PageTitle>Manufacturing Release Hub</PageTitle>
+
+<header class="topbar">
+    <div class="shell bar-content">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">MR</span> Manufacturing Release Hub</div>
+        <span class="environment"><span aria-hidden="true"></span> Local demo</span>
+    </div>
+</header>
+
+<main class="shell workspace">
+    <div class="page-header">
+        <div>
+            <h1>Assembly releases</h1>
+            <p>Review bill of materials changes before publishing them to the ERP.</p>
+        </div>
+        @if (Current is not null)
+        {
+            <a class="button secondary" href="/">New import</a>
+        }
+    </div>
+
+    @if (Error is not null)
+    {
+        <div class="callout error" role="alert">@Error</div>
+    }
+
+    @if (Current is { Status: "Failed", Error: { } failure })
+    {
+        <div class="callout error" role="alert">@failure</div>
+    }
+
+    @if (Current is null)
+    {
+        <section class="panel import-panel" aria-labelledby="import-heading">
+            <div class="panel-header">
+                <div><h2 id="import-heading">Import a bill of materials</h2><p>Upload a JSON file or use the fictional frame assembly.</p></div>
+                <button class="button secondary" @onclick="LoadSample">Load sample</button>
+            </div>
+            <div class="panel-content import-form">
+                <label class="field-label" for="bom-file">JSON file</label>
+                <InputFile id="bom-file" accept=".json,application/json" OnChange="ReadFileAsync" />
+                <label class="field-label" for="bom-json">BOM JSON</label>
+                <textarea id="bom-json" spellcheck="false" rows="11" @bind="Json" @bind:event="oninput" placeholder="Paste a bill of materials document"></textarea>
+                <div class="actions">
+                    <button class="button primary" @onclick="ImportAsync" disabled="@(Busy || string.IsNullOrWhiteSpace(Json))">
+                        @(Busy ? "Preparing preview…" : "Preview changes")
+                    </button>
+                </div>
+            </div>
+        </section>
+    }
+    else
+    {
+        <div class="release-grid">
+            <section class="panel" aria-labelledby="review-heading">
+                <div class="panel-header">
+                    <div>
+                        <h2 id="review-heading">@Current.AssemblyId</h2>
+                        <p>Revision @Current.Revision · Compared with ERP version @Current.Plan.ExpectedVersion</p>
+                    </div>
+                    <span class="status @StatusCss(Current.Status)" role="status">@StatusText(Current.Status)</span>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <caption class="sr-only">Bill of materials diff</caption>
+                        <thead><tr><th scope="col">Change</th><th scope="col">Component</th><th scope="col">Quantity</th></tr></thead>
+                        <tbody>
+                            @foreach (var change in Current.Plan.Changes)
+                            {
+                                var line = (change.After ?? change.Before)!;
+                                <tr @key="line.Id">
+                                    <td><span class="change @change.Kind.ToLowerInvariant()">@change.Kind</span></td>
+                                    <td>
+                                        <strong>@line.PartNumber</strong>
+                                        <small>@LineNote(line)</small>
+                                        @if (change is { Kind: "Update", Before: { } previous } &&
+                                            (previous.PartNumber != line.PartNumber || previous.ParentId != line.ParentId))
+                                        {
+                                            <small>Previously @previous.PartNumber · @(previous.ParentId is { } parent ? $"Child of {parent}" : "Top-level component")</small>
+                                        }
+                                    </td>
+                                    <td class="quantity">@(change.Before?.Quantity.ToString("0.###") ?? "—") <span aria-hidden="true">→</span> @(change.After?.Quantity.ToString("0.###") ?? "—")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="panel-footer">
+                    @if (Current.ApprovedAt is null)
+                    {
+                        <span>Reviewing as @DemoData.Reviewer</span>
+                        <button class="button primary" disabled="@Busy" @onclick="ApproveAsync">Approve and publish</button>
+                    }
+                    else
+                    {
+                        <span>Approved by <strong>@Current.ApprovedBy</strong></span>
+                        @if (Current.ErpVersion is { } version)
+                        {
+                            <span>Published as ERP version <strong>@version</strong></span>
+                        }
+                    }
+                </div>
+            </section>
+
+            <section class="panel history" aria-labelledby="history-heading">
+                <div class="panel-header">
+                    <div><h2 id="history-heading">Publish history</h2><p>Delivery attempts and acknowledgements.</p></div>
+                </div>
+                <div class="panel-content" aria-live="polite">
+                    @if (Current.Attempts.Count == 0)
+                    {
+                        <p class="empty">@(Current.ApprovedAt is null ? "Delivery starts after approval." : "Waiting for the publishing worker.")</p>
+                    }
+                    else
+                    {
+                        <ol class="attempts">
+                            @foreach (var attempt in Current.Attempts)
+                            {
+                                <li @key="attempt.Number">
+                                    <span class="attempt-number">@attempt.Number</span>
+                                    <div>
+                                        <strong>@attempt.Outcome</strong>
+                                        @if (attempt.Detail is not null) { <p>@attempt.Detail</p> }
+                                        <time datetime="@attempt.StartedAt.ToString("O")">@attempt.StartedAt.ToString("HH:mm:ss") UTC</time>
+                                    </div>
+                                </li>
+                            }
+                        </ol>
+                    }
+                </div>
+            </section>
+        </div>
+    }
+</main>
+
+@code {
+    [SupplyParameterFromQuery(Name = "release")]
+    public Guid? ReleaseId { get; set; }
+
+    private readonly CancellationTokenSource stopping = new();
+    private Task? poll;
+    private string Json { get; set; } = "";
+    private string? Error { get; set; }
+    private bool Busy { get; set; }
+    private ReleaseDetails? Current { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReleaseId is { } id && Current?.Id != id)
+        {
+            Current = await Releases.GetAsync(id, stopping.Token);
+            Error = Current is null ? "This release could not be found." : null;
+        }
+        else if (ReleaseId is null)
+        {
+            Current = null;
+            Error = null;
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+            poll = PollAsync(stopping.Token);
+    }
+
+    private void LoadSample()
+    {
+        Json = DemoData.ImportJson;
+        Error = null;
+    }
+
+    private async Task ReadFileAsync(InputFileChangeEventArgs change)
+    {
+        Error = null;
+        try
+        {
+            using var reader = new StreamReader(change.File.OpenReadStream(65_536, stopping.Token));
+            Json = await reader.ReadToEndAsync(stopping.Token);
+        }
+        catch (IOException)
+        {
+            Error = "Choose a JSON file smaller than 64 KB.";
+        }
+    }
+
+    private async Task ImportAsync()
+    {
+        Busy = true;
+        Error = null;
+        try
+        {
+            Current = await Releases.ImportAsync(BomPlanner.Read(Json), stopping.Token);
+            Navigation.NavigateTo($"/?release={Current.Id}", replace: true);
+        }
+        catch (JsonException) { Error = "Enter valid BOM JSON."; }
+        catch (ReleaseRuleException error) { Error = error.Message; }
+        catch (HttpRequestException) { Error = "The demo ERP is unavailable. Try the import again."; }
+        catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+        {
+            Error = "The demo ERP timed out. Try the import again.";
+        }
+        finally { Busy = false; }
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (Current is null)
+            return;
+        Busy = true;
+        Error = null;
+        try
+        {
+            Current = await Releases.ApproveAsync(Current.Id, DemoData.Reviewer, stopping.Token);
+            if (Current is null) Error = "This release could not be found.";
+        }
+        finally { Busy = false; }
+    }
+
+    private async Task PollAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(750));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                await InvokeAsync(async () =>
+                {
+                    if (Busy || Current is not { Status: "Pending" or "Publishing" } started)
+                        return;
+                    var latest = await Releases.GetAsync(started.Id, ct);
+                    if (latest is not null && Current?.Id == started.Id)
+                    {
+                        Current = latest;
+                        StateHasChanged();
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private static string LineNote(ErpLine line) =>
+        line.ManagedByImport
+            ? line.ParentId is { } parent ? $"{line.Id} · Child of {parent}" : line.Id
+            : $"{line.Id} · Maintained in ERP";
+
+    private static string StatusText(string status) => status == "Pending" ? "Queued for publish" : status;
+    private static string StatusCss(string status) => status.Replace(" ", "-").ToLowerInvariant();
+
+    public async ValueTask DisposeAsync()
+    {
+        await stopping.CancelAsync();
+        if (poll is not null) await poll;
+        stopping.Dispose();
+    }
+}
