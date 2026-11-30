@@ -16,7 +16,7 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130031038_InitialReleaseSchema";
+    public override string LastMigrationId => "20261130041126_ReconcileUnconfirmedPublishes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -67,6 +67,9 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
                 b.Property<string>("Error")
                     .HasColumnType("text");
 
+                b.Property<bool>("HasUnconfirmedDelivery")
+                    .HasColumnType("boolean");
+
                 b.Property<Guid?>("LeaseToken")
                     .HasColumnType("uuid");
 
@@ -74,6 +77,9 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<DateTimeOffset>("NextAttemptAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset?>("ReconciledAt")
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<string>("State")

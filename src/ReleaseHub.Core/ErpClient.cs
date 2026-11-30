@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace ReleaseHub;
 
@@ -22,19 +23,10 @@ public sealed class ErpClient(HttpClient client)
             using var response = await client.PostAsJsonAsync(AssemblyUrl(assemblyId) + "/publishes", request, ct);
             if (response.IsSuccessStatusCode)
             {
-                try
-                {
-                    var receipt = await response.Content.ReadFromJsonAsync<ErpReceipt>(cancellationToken: ct);
-                    if (receipt is not null && receipt.ReleaseId == request.ReleaseId &&
-                        receipt.Revision == request.Revision && receipt.Version > request.ExpectedVersion)
-                        return new ErpPublishResult(receipt, false, null);
-                }
-                catch (System.Text.Json.JsonException)
-                {
-                    return new ErpPublishResult(null, true, "ERP acknowledgement could not be read.");
-                }
-
-                return new ErpPublishResult(null, true, "ERP acknowledgement did not match the release.");
+                var receipt = await ReadMatchingReceiptAsync(response, request, ct);
+                return receipt is not null
+                    ? new ErpPublishResult(receipt, false, null)
+                    : new ErpPublishResult(null, true, "ERP acknowledgement was missing or invalid.", OutcomeUncertain: true);
             }
 
             if (response.StatusCode == HttpStatusCode.Conflict)
@@ -46,15 +38,50 @@ public sealed class ErpClient(HttpClient client)
             var retryAfter = response.Headers.RetryAfter?.Delta;
             if (response.Headers.RetryAfter?.Date is DateTimeOffset date)
                 retryAfter = date - now;
-            return new ErpPublishResult(null, retry, $"ERP returned HTTP {(int)response.StatusCode}.", retryAfter);
+            var uncertain = response.StatusCode == HttpStatusCode.RequestTimeout || (int)response.StatusCode >= 500;
+            return new ErpPublishResult(null, retry, $"ERP returned HTTP {(int)response.StatusCode}.", retryAfter, uncertain);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new ErpPublishResult(null, true, "ERP acknowledgement timed out.");
+            return new ErpPublishResult(null, true, "ERP acknowledgement timed out.", OutcomeUncertain: true);
         }
         catch (HttpRequestException)
         {
-            return new ErpPublishResult(null, true, "ERP connection failed before acknowledgement.");
+            return new ErpPublishResult(null, true, "ERP connection failed before acknowledgement.", OutcomeUncertain: true);
+        }
+    }
+
+    public async Task<ErpReceipt?> FindReceiptAsync(string assemblyId, ErpPublishRequest request, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await client.GetAsync($"{AssemblyUrl(assemblyId)}/receipts/{request.ReleaseId}", ct);
+            return response.IsSuccessStatusCode ? await ReadMatchingReceiptAsync(response, request, ct) : null;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<ErpReceipt?> ReadMatchingReceiptAsync(
+        HttpResponseMessage response, ErpPublishRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var receipt = await response.Content.ReadFromJsonAsync<ErpReceipt>(cancellationToken: ct);
+            return receipt is not null && receipt.ReleaseId == request.ReleaseId &&
+                receipt.Revision == request.Revision && receipt.Version > request.ExpectedVersion
+                ? receipt
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -62,4 +89,4 @@ public sealed class ErpClient(HttpClient client)
 }
 
 public sealed record ErpPublishResult(ErpReceipt? Receipt, bool CanRetry, string? Error,
-    TimeSpan? RetryAfter = null);
+    TimeSpan? RetryAfter = null, bool OutcomeUncertain = false);

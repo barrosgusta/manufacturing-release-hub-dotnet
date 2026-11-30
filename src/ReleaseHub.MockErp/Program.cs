@@ -30,6 +30,14 @@ app.MapGet("/api/assemblies/{id}/receipts", async (string id, ErpDb db, Cancella
     await db.Receipts.AsNoTracking().Where(x => x.AssemblyId == id).OrderBy(x => x.Version)
         .Select(x => new ErpReceipt(x.ReleaseId, x.Revision, x.Version)).ToListAsync(ct));
 
+app.MapGet("/api/assemblies/{id}/receipts/{releaseId:guid}", async (
+    string id, Guid releaseId, ErpDb db, CancellationToken ct) =>
+{
+    var receipt = await db.Receipts.AsNoTracking().Where(x => x.AssemblyId == id && x.ReleaseId == releaseId)
+        .Select(x => new ErpReceipt(x.ReleaseId, x.Revision, x.Version)).SingleOrDefaultAsync(ct);
+    return receipt is null ? Results.NotFound() : Results.Ok(receipt);
+});
+
 app.MapPost("/api/assemblies/{id}/publishes", async (
     string id, ErpPublishRequest request, ErpDb db, IConfiguration configuration, CancellationToken ct) =>
 {

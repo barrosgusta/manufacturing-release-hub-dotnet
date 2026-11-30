@@ -76,5 +76,5 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
     private static ReleaseDetails Details(Release release, PublishJob? job, IReadOnlyList<PublishAttempt> attempts) =>
         new(release.Id, release.AssemblyId, release.Revision, ReadPlan(release), release.CreatedAt,
             release.ApprovedBy, release.ApprovedAt, job?.State.ToString() ?? "In review",
-            job?.ErpVersion, job?.Error, attempts);
+            job?.ErpVersion, job?.Error, attempts, job?.ReconciledAt);
 }

@@ -45,7 +45,7 @@ public sealed class Release
     public DateTimeOffset? ApprovedAt { get; set; }
 }
 
-public enum PublishState { Pending, Publishing, Published, Failed }
+public enum PublishState { Pending, Publishing, Published, Failed, NeedsReconciliation }
 
 public sealed class PublishJob
 {
@@ -55,7 +55,9 @@ public sealed class PublishJob
     public Guid? LeaseToken { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }
     public int AttemptCount { get; set; }
+    public bool HasUnconfirmedDelivery { get; set; }
     public int? ErpVersion { get; set; }
+    public DateTimeOffset? ReconciledAt { get; set; }
     public string? Error { get; set; }
 }
 
@@ -71,4 +73,4 @@ public sealed class PublishAttempt
 
 public sealed record ReleaseDetails(Guid Id, string AssemblyId, string Revision, PublishPlan Plan,
     DateTimeOffset CreatedAt, string? ApprovedBy, DateTimeOffset? ApprovedAt, string Status,
-    int? ErpVersion, string? Error, IReadOnlyList<PublishAttempt> Attempts);
+    int? ErpVersion, string? Error, IReadOnlyList<PublishAttempt> Attempts, DateTimeOffset? ReconciledAt);

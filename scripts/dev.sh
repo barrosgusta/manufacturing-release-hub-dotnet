@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 source scripts/local-runtime.sh
 
 require_dotnet
@@ -43,10 +43,10 @@ export Erp__FailFirstAck=true
 export Logging__LogLevel__Microsoft=Warning
 
 launch() {
-    local project="$1"
-    shift
-    dotnet "src/$project/bin/Debug/net11.0/$project.dll" "$@" > "$PG_WORKSPACE/$project.log" 2>&1 &
-    children+=("$!")
+    local slot="$1" project="$2"
+    shift 2
+    dotnet "src/$project/bin/Debug/net11.0/$project.dll" "$@" >> "$PG_WORKSPACE/$project.log" 2>&1 &
+    children[$slot]=$!
 }
 
 wait_for_health() {
@@ -62,19 +62,20 @@ wait_for_health() {
     return 1
 }
 
-launch ReleaseHub.MockErp --urls "http://127.0.0.1:$erp_port"
+launch 0 ReleaseHub.MockErp --urls "http://127.0.0.1:$erp_port"
 wait_for_health "http://127.0.0.1:$erp_port" "${children[0]}" "$PG_WORKSPACE/ReleaseHub.MockErp.log"
-launch ReleaseHub.Web --urls "http://127.0.0.1:$web_port" --contentRoot "$PWD/src/ReleaseHub.Web"
+launch 1 ReleaseHub.Web --urls "http://127.0.0.1:$web_port" --contentRoot "$PWD/src/ReleaseHub.Web"
 wait_for_health "http://127.0.0.1:$web_port" "${children[1]}" "$PG_WORKSPACE/ReleaseHub.Web.log"
-launch ReleaseHub.Worker
+launch 2 ReleaseHub.Worker
 
 printf '\nManufacturing Release Hub  http://127.0.0.1:%s/\n' "$web_port"
 printf 'Mock ERP health            http://127.0.0.1:%s/health\n' "$erp_port"
+printf 'Publishing worker PID      %s\n' "${children[2]}"
 printf 'Local logs                 %s\n\n' "$PG_WORKSPACE"
 printf '%s\n' 'Load sample, preview changes, then approve and publish. Press Ctrl+C to stop.'
 
 while true; do
-    for pid in "${children[@]}"; do
+    for pid in "${children[0]}" "${children[1]}"; do
         if ! kill -0 "$pid" 2>/dev/null; then
             for log in "$PG_WORKSPACE"/ReleaseHub.*.log; do
                 printf '\n%s\n' "$log" >&2
@@ -83,5 +84,12 @@ while true; do
             exit 1
         fi
     done
+    if ! kill -0 "${children[2]}" 2>/dev/null; then
+        wait "${children[2]}" || true
+        printf 'Publishing worker exited. Restarting it with the same database.\n' >&2
+        sleep 1
+        launch 2 ReleaseHub.Worker
+        printf 'Publishing worker PID      %s\n' "${children[2]}"
+    fi
     sleep 1
 done

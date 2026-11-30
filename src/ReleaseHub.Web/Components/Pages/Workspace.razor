@@ -3,6 +3,8 @@
 @implements IAsyncDisposable
 @inject ReleaseService Releases
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ILogger<Workspace> Logger
 
 <PageTitle>Manufacturing Release Hub</PageTitle>
 
@@ -34,21 +36,25 @@
     {
         <div class="callout error" role="alert">@failure</div>
     }
+    else if (Current is { Status: "NeedsReconciliation", Error: { } waiting })
+    {
+        <div class="callout notice">@waiting</div>
+    }
 
     @if (Current is null)
     {
         <section class="panel import-panel" aria-labelledby="import-heading">
             <div class="panel-header">
                 <div><h2 id="import-heading">Import a bill of materials</h2><p>Upload a JSON file or use the fictional frame assembly.</p></div>
-                <button class="button secondary" @onclick="LoadSample">Load sample</button>
+                <button class="button secondary" disabled="@Busy" @onclick="LoadSampleAsync">Load sample</button>
             </div>
             <div class="panel-content import-form">
                 <label class="field-label" for="bom-file">JSON file</label>
-                <InputFile id="bom-file" accept=".json,application/json" OnChange="ReadFileAsync" />
+                <InputFile id="bom-file" accept=".json,application/json" disabled="@Busy" OnChange="ReadFileAsync" />
                 <label class="field-label" for="bom-json">BOM JSON</label>
-                <textarea id="bom-json" spellcheck="false" rows="11" @bind="Json" @bind:event="oninput" placeholder="Paste a bill of materials document"></textarea>
+                <textarea id="bom-json" spellcheck="false" rows="11" @ref="bomEditor" placeholder="Paste a bill of materials document"></textarea>
                 <div class="actions">
-                    <button class="button primary" @onclick="ImportAsync" disabled="@(Busy || string.IsNullOrWhiteSpace(Json))">
+                    <button class="button primary" @onclick="ImportAsync" disabled="@Busy">
                         @(Busy ? "Preparing preview…" : "Preview changes")
                     </button>
                 </div>
@@ -85,7 +91,7 @@
                                             <small>Previously @previous.PartNumber · @(previous.ParentId is { } parent ? $"Child of {parent}" : "Top-level component")</small>
                                         }
                                     </td>
-                                    <td class="quantity">@(change.Before?.Quantity.ToString("0.###") ?? "—") <span aria-hidden="true">→</span> @(change.After?.Quantity.ToString("0.###") ?? "—")</td>
+                                    <td class="quantity">@FormatQuantity(change.Before?.Quantity) <span aria-hidden="true">→</span> @FormatQuantity(change.After?.Quantity)</td>
                                 </tr>
                             }
                         </tbody>
@@ -102,7 +108,7 @@
                         <span>Approved by <strong>@Current.ApprovedBy</strong></span>
                         @if (Current.ErpVersion is { } version)
                         {
-                            <span>Published as ERP version <strong>@version</strong></span>
+                            <span>Published as ERP version <strong>@version</strong>@(Current.ReconciledAt is not null ? " · ERP receipt recovered" : "")</span>
                         }
                     }
                 </div>
@@ -143,9 +149,11 @@
     [SupplyParameterFromQuery(Name = "release")]
     public Guid? ReleaseId { get; set; }
 
+    private const int MaxBomBytes = 64 * 1024;
     private readonly CancellationTokenSource stopping = new();
     private Task? poll;
-    private string Json { get; set; } = "";
+    private ElementReference bomEditor;
+    private Task<IJSObjectReference>? editorModule;
     private string? Error { get; set; }
     private bool Busy { get; set; }
     private ReleaseDetails? Current { get; set; }
@@ -170,24 +178,62 @@
             poll = PollAsync(stopping.Token);
     }
 
-    private void LoadSample()
+    private async Task<IJSObjectReference> GetEditorModuleAsync()
     {
-        Json = DemoData.ImportJson;
+        try
+        {
+            editorModule ??= JS.InvokeAsync<IJSObjectReference>("import", stopping.Token, "./bom-editor.js").AsTask();
+            return await editorModule;
+        }
+        catch (JSDisconnectedException)
+        {
+            editorModule = null;
+            throw;
+        }
+        catch (JSException)
+        {
+            editorModule = null;
+            throw;
+        }
+    }
+
+    private async Task SetEditorTextAsync(string value)
+    {
+        try
+        {
+            var module = await GetEditorModuleAsync();
+            await module.InvokeVoidAsync("setText", stopping.Token, bomEditor, value);
+        }
+        catch (JSDisconnectedException) { }
+        catch (JSException error)
+        {
+            Logger.LogWarning(error, "Could not update the BOM editor.");
+            Error = "Could not update the BOM editor. Try again.";
+        }
+    }
+
+    private async Task LoadSampleAsync()
+    {
+        Busy = true;
         Error = null;
+        try { await SetEditorTextAsync(DemoData.ImportJson); }
+        finally { Busy = false; }
     }
 
     private async Task ReadFileAsync(InputFileChangeEventArgs change)
     {
+        Busy = true;
         Error = null;
         try
         {
-            using var reader = new StreamReader(change.File.OpenReadStream(65_536, stopping.Token));
-            Json = await reader.ReadToEndAsync(stopping.Token);
+            if (change.File.Size > MaxBomBytes)
+                throw new ReleaseRuleException("Choose a BOM document of 64 KB or smaller.");
+            var json = await ReadBomTextAsync(change.File.OpenReadStream(MaxBomBytes, stopping.Token), stopping.Token);
+            await SetEditorTextAsync(json);
         }
-        catch (IOException)
-        {
-            Error = "Choose a JSON file smaller than 64 KB.";
-        }
+        catch (ReleaseRuleException error) { Error = error.Message; }
+        catch (IOException) { Error = "Could not read the selected document. Select the file again."; }
+        finally { Busy = false; }
     }
 
     private async Task ImportAsync()
@@ -196,17 +242,38 @@
         Error = null;
         try
         {
-            Current = await Releases.ImportAsync(BomPlanner.Read(Json), stopping.Token);
+            var module = await GetEditorModuleAsync();
+            await using var reference = await module.InvokeAsync<IJSStreamReference>("openText", stopping.Token, bomEditor);
+            if (reference.Length > MaxBomBytes)
+                throw new ReleaseRuleException("Enter a BOM document of 64 KB or smaller.");
+            if (reference.Length == 0)
+                throw new ReleaseRuleException("Enter a BOM document.");
+
+            var json = await ReadBomTextAsync(await reference.OpenReadStreamAsync(MaxBomBytes, stopping.Token), stopping.Token);
+            Current = await Releases.ImportAsync(BomPlanner.Read(json), stopping.Token);
             Navigation.NavigateTo($"/?release={Current.Id}", replace: true);
         }
         catch (JsonException) { Error = "Enter valid BOM JSON."; }
         catch (ReleaseRuleException error) { Error = error.Message; }
+        catch (IOException) { Error = "Could not read the BOM document. Try again."; }
+        catch (JSDisconnectedException) { }
+        catch (JSException error)
+        {
+            Logger.LogWarning(error, "Could not read the BOM editor.");
+            Error = "Could not read the BOM editor. Try again.";
+        }
         catch (HttpRequestException) { Error = "The demo ERP is unavailable. Try the import again."; }
         catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
         {
             Error = "The demo ERP timed out. Try the import again.";
         }
         finally { Busy = false; }
+    }
+
+    private static async Task<string> ReadBomTextAsync(Stream stream, CancellationToken ct)
+    {
+        using var reader = new StreamReader(stream);
+        return await reader.ReadToEndAsync(ct);
     }
 
     private async Task ApproveAsync()
@@ -232,7 +299,7 @@
             {
                 await InvokeAsync(async () =>
                 {
-                    if (Busy || Current is not { Status: "Pending" or "Publishing" } started)
+                    if (Busy || Current is not { Status: "Pending" or "Publishing" or "NeedsReconciliation" } started)
                         return;
                     var latest = await Releases.GetAsync(started.Id, ct);
                     if (latest is not null && Current?.Id == started.Id)
@@ -251,13 +318,28 @@
             ? line.ParentId is { } parent ? $"{line.Id} · Child of {parent}" : line.Id
             : $"{line.Id} · Maintained in ERP";
 
-    private static string StatusText(string status) => status == "Pending" ? "Queued for publish" : status;
-    private static string StatusCss(string status) => status.Replace(" ", "-").ToLowerInvariant();
+    private static string FormatQuantity(decimal? quantity) =>
+        quantity?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "—";
+
+    private static string StatusText(string status) => status switch
+    {
+        "Pending" => "Queued for publish",
+        "NeedsReconciliation" => "Needs reconciliation",
+        _ => status
+    };
+
+    private static string StatusCss(string status) =>
+        status == "NeedsReconciliation" ? "needs-reconciliation" : status.Replace(" ", "-").ToLowerInvariant();
 
     public async ValueTask DisposeAsync()
     {
         await stopping.CancelAsync();
         if (poll is not null) await poll;
+        if (editorModule is { IsCompletedSuccessfully: true })
+        {
+            try { await (await editorModule).DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+        }
         stopping.Dispose();
     }
 }

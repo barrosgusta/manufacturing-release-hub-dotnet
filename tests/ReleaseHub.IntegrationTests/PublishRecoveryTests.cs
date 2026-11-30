@@ -130,6 +130,76 @@ public sealed class PublishRecoveryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ExhaustedAcknowledgementRetriesReconcileWithoutPublishingAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var erpApp = CreateErpApp(failFirstAck: false);
+        using var erpApi = erpApp.CreateClient();
+        var clock = new TestClock();
+        using var webApp = CreateWebApp(erpApp, clock);
+        using var webApi = webApp.CreateClient();
+        var release = await ImportAsync(webApi, BomPlanner.Read(DemoData.ImportJson), ct);
+        using var approved = await webApi.PostAsync($"/api/releases/{release.Id}/approval", null, ct);
+        Assert.Equal(HttpStatusCode.Accepted, approved.StatusCode);
+
+        var outages = new LoseAcknowledgements(erpApp.Server.CreateHandler());
+        using var client = new HttpClient(outages) { BaseAddress = erpApi.BaseAddress };
+        var dispatcher = CreateDispatcher(client, webApp, clock);
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            Assert.True(await dispatcher.DispatchNextAsync(ct));
+            clock.Advance(TimeSpan.FromSeconds(20));
+        }
+
+        var committed = Assert.Single(await ReceiptsAsync(erpApi, ct));
+        Assert.Equal(release.Id, committed.ReleaseId);
+        var uncertain = await StatusAsync(webApi, release.Id, ct);
+        Assert.Equal("NeedsReconciliation", uncertain.Status);
+        Assert.Null(uncertain.ErpVersion);
+        Assert.Equal("Outcome unconfirmed", uncertain.Attempts[^1].Outcome);
+        Assert.Equal(5, uncertain.Attempts.Count);
+
+        var recovered = CreateDispatcher(client, webApp, clock);
+        Assert.True(await recovered.DispatchNextAsync(ct));
+        Assert.Equal("NeedsReconciliation", (await StatusAsync(webApi, release.Id, ct)).Status);
+        Assert.False(await recovered.DispatchNextAsync(ct));
+        Assert.Equal(1, outages.ReceiptChecks);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        outages.ReceiptAvailable = true;
+        Assert.True(await recovered.DispatchNextAsync(ct));
+
+        var published = await StatusAsync(webApi, release.Id, ct);
+        Assert.Equal("Published", published.Status);
+        Assert.Equal(committed.Version, published.ErpVersion);
+        Assert.NotNull(published.ReconciledAt);
+        Assert.Equal(5, published.Attempts.Count);
+        Assert.Equal(5, outages.PublishRequests);
+        Assert.Equal(2, outages.ReceiptChecks);
+        Assert.Equal(committed, Assert.Single(await ReceiptsAsync(erpApi, ct)));
+    }
+
+    [Fact]
+    public async Task PreviewShowsTheExactQuantityInThePublishPlan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var erpApp = CreateErpApp(failFirstAck: false);
+        using var erpApi = erpApp.CreateClient();
+        using var webApp = CreateWebApp(erpApp, new TestClock());
+        using var webApi = webApp.CreateClient();
+        var input = BomPlanner.Read(DemoData.ImportJson);
+        var lines = input.Lines.Select(line => line.Id == "L-01"
+            ? line with { Quantity = 2.0004m }
+            : line).ToArray();
+        var release = await ImportAsync(webApi, input with { Lines = lines }, ct);
+
+        var planned = Assert.Single(release.Plan.Lines, line => line.Id == "L-01");
+        Assert.Equal(2.0004m, planned.Quantity);
+        var preview = await webApi.GetStringAsync($"/?release={release.Id}", ct);
+        Assert.Contains("2.0004</td>", preview);
+    }
+
+    [Fact]
     public async Task ErpVersionChangeAfterPreviewBlocksStalePublish()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -225,6 +295,29 @@ public sealed class PublishRecoveryTests : IAsyncLifetime
             await postgres.OpenAsync();
             await ExecuteAsync(postgres, $"DROP DATABASE IF EXISTS {hubName} WITH (FORCE)", CancellationToken.None);
             await ExecuteAsync(postgres, $"DROP DATABASE IF EXISTS {erpName} WITH (FORCE)", CancellationToken.None);
+        }
+    }
+
+    private sealed class LoseAcknowledgements(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public int PublishRequests { get; private set; }
+        public int ReceiptChecks { get; private set; }
+        public bool ReceiptAvailable { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                PublishRequests++;
+                using var response = await base.SendAsync(request, ct);
+                response.EnsureSuccessStatusCode();
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+
+            ReceiptChecks++;
+            return ReceiptAvailable
+                ? await base.SendAsync(request, ct)
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
         }
     }
 
