@@ -31,3 +31,5 @@ A definitive ERP version conflict ends the job and calls for a new preview and a
 The tests exercise the HTTP endpoints, EF Core migrations, worker dispatch, and the real PostgreSQL constraints. They prove one ERP receipt after concurrent dispatch and a post-commit retry, with the manual line preserved. They also cover reclaiming an interrupted worker’s lease, reconciliation after every publish acknowledgement is lost, exact quantity rendering, and rejection of a stale ERP preview.
 
 On a Docker-capable machine, `dotnet test` runs the same tests with Testcontainers and the official PostgreSQL 18 image.
+
+GitHub Actions builds the Release configuration and runs this PostgreSQL integration suite on pull requests and pushes to `main`.
