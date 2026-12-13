@@ -2,6 +2,8 @@ require_dotnet() {
     if ! command -v dotnet >/dev/null 2>&1; then
         for sdk_dir in "$HOME/.dotnet" "$HOME/.local/share/manufacturing-release-hub/dotnet"; do
             if [[ -x "$sdk_dir/dotnet" ]]; then
+                # Aspire starts native apphosts, which need the runtime location as well as PATH.
+                export DOTNET_ROOT="$sdk_dir"
                 export PATH="$sdk_dir:$PATH"
                 break
             fi
@@ -47,6 +49,16 @@ start_postgres() {
         -o "-h 127.0.0.1 -p $port -k $PG_WORKSPACE" -w start >/dev/null
 
     PG_CONNECTION="Host=127.0.0.1;Port=$port;Username=release_demo;Password=$PG_PASSWORD"
+}
+
+start_demo_databases() {
+    local port="$1" database
+    start_postgres "$port"
+    for database in release_hub mock_erp; do
+        "$PG_BIN/createdb" -h "$PG_WORKSPACE" -p "$port" -U release_demo "$database"
+    done
+    export ConnectionStrings__hubdb="$PG_CONNECTION;Database=release_hub"
+    export ConnectionStrings__erpdb="$PG_CONNECTION;Database=mock_erp"
 }
 
 stop_postgres() {

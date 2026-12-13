@@ -29,15 +29,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-dotnet build
-start_postgres "$pg_port"
-for database in release_hub mock_erp; do
-    "$PG_BIN/createdb" -h "$PG_WORKSPACE" -p "$pg_port" -U release_demo "$database"
+# Keep the native launcher independent of the Aspire CLI and its runtime bundle.
+for project in ReleaseHub.MockErp ReleaseHub.Web ReleaseHub.Worker; do
+    dotnet build "src/$project"
 done
+start_demo_databases "$pg_port"
 
 export DOTNET_ENVIRONMENT=Development ASPNETCORE_ENVIRONMENT=Development
-export ConnectionStrings__hubdb="$PG_CONNECTION;Database=release_hub"
-export ConnectionStrings__erpdb="$PG_CONNECTION;Database=mock_erp"
 export Erp__Url="http://127.0.0.1:$erp_port/"
 export Erp__FailFirstAck=true
 export Logging__LogLevel__Microsoft=Warning

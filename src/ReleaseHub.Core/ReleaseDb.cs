@@ -23,6 +23,7 @@ public sealed class ReleaseDb(DbContextOptions<ReleaseDb> options) : DbContext(o
             entity.HasKey(x => x.ReleaseId);
             entity.HasOne<Release>().WithOne().HasForeignKey<PublishJob>(x => x.ReleaseId);
             entity.Property(x => x.State).HasConversion<string>().HasMaxLength(24);
+            entity.Property(x => x.TraceParent).HasMaxLength(55);
             entity.HasIndex(x => new { x.State, x.NextAttemptAt });
         });
         model.Entity<PublishAttempt>(entity =>
@@ -50,6 +51,7 @@ public enum PublishState { Pending, Publishing, Published, Failed, NeedsReconcil
 public sealed class PublishJob
 {
     public Guid ReleaseId { get; init; }
+    public string? TraceParent { get; init; }
     public PublishState State { get; set; }
     public DateTimeOffset NextAttemptAt { get; set; }
     public Guid? LeaseToken { get; set; }

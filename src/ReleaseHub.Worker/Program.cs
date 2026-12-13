@@ -1,23 +1,65 @@
+using System.Diagnostics;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using ReleaseHub;
 
-var builder = Host.CreateApplicationBuilder(args);
-var connection = builder.Configuration.GetConnectionString("hubdb")
-    ?? throw new InvalidOperationException("Set ConnectionStrings__hubdb to the release database.");
-var erpUrl = builder.Configuration["Erp:Url"]
-    ?? throw new InvalidOperationException("Set Erp__Url to the demo ERP base URL.");
-builder.Services.AddDbContextFactory<ReleaseDb>(options => options.UseNpgsql(connection));
-builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddHttpClient<ErpClient>(client =>
+// Only expose a loopback probe when the AppHost allocates a port.
+if (int.TryParse(Environment.GetEnvironmentVariable("RELEASE_HUB_HEALTH_PORT"), out var port))
 {
-    client.BaseAddress = new Uri(erpUrl);
-    client.Timeout = TimeSpan.FromSeconds(8);
-});
-builder.Services.AddTransient<PublishDispatcher>();
-builder.Services.AddHostedService<PublishingWorker>();
-await builder.Build().RunAsync();
+    var builder = WebApplication.CreateBuilder(args);
+    builder.WebHost.UseUrls($"http://localhost:{port}");
+    ConfigureWorker(builder);
+    builder.Services.AddHealthChecks().AddCheck<DispatchHealth>("dispatch-loop");
+    var app = builder.Build();
+    app.MapReleaseHubHealth();
+    await app.RunAsync();
+}
+else
+{
+    var builder = Host.CreateApplicationBuilder(args);
+    ConfigureWorker(builder);
+    await builder.Build().RunAsync();
+}
 
-internal sealed class PublishingWorker(IServiceScopeFactory services, ILogger<PublishingWorker> logger) : BackgroundService
+static void ConfigureWorker(IHostApplicationBuilder builder)
+{
+    builder.AddReleaseHubDefaults<ReleaseDb>(ReleaseTelemetry.Name);
+    var connection = builder.Configuration.GetConnectionString("hubdb")
+        ?? throw new InvalidOperationException("Set ConnectionStrings__hubdb to the release database.");
+    var erpUrl = builder.Configuration["Erp:Url"]
+        ?? throw new InvalidOperationException("Set Erp__Url to the demo ERP base URL.");
+    builder.Services.AddDbContextFactory<ReleaseDb>(options => options.UseNpgsql(connection));
+    builder.Services.AddSingleton(TimeProvider.System);
+    builder.Services.AddHttpClient<ErpClient>(client =>
+    {
+        client.BaseAddress = new Uri(erpUrl);
+        client.Timeout = TimeSpan.FromSeconds(8);
+    });
+    builder.Services.AddTransient<PublishDispatcher>();
+    builder.Services.AddSingleton<DispatchHealth>();
+    builder.Services.AddHostedService<PublishingWorker>();
+}
+
+internal sealed class DispatchHealth : IHealthCheck
+{
+    // Allow the dispatch loop one lease period to complete its first poll.
+    private long lastPoll = Stopwatch.GetTimestamp();
+
+    public void MarkPolled() => Volatile.Write(ref lastPoll, Stopwatch.GetTimestamp());
+
+    public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken)
+    {
+        var poll = Volatile.Read(ref lastPoll);
+        return Task.FromResult(Stopwatch.GetElapsedTime(poll) < TimeSpan.FromSeconds(30)
+            ? HealthCheckResult.Healthy()
+            : HealthCheckResult.Unhealthy("No successful queue poll in the last 30 seconds."));
+    }
+}
+
+internal sealed class PublishingWorker(IServiceScopeFactory services, DispatchHealth health,
+    ILogger<PublishingWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -27,7 +69,9 @@ internal sealed class PublishingWorker(IServiceScopeFactory services, ILogger<Pu
             {
                 await using var scope = services.CreateAsyncScope();
                 var jobs = scope.ServiceProvider.GetRequiredService<PublishDispatcher>();
-                if (await jobs.DispatchNextAsync(stoppingToken))
+                var dispatched = await jobs.DispatchNextAsync(stoppingToken);
+                health.MarkPolled();
+                if (dispatched)
                     continue;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

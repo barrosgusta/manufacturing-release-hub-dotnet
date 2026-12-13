@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
@@ -5,6 +8,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -90,6 +94,90 @@ public sealed class PublishRecoveryTests : IAsyncLifetime
         Assert.Contains(actual.Lines, line => line is { Id: "L-04", ParentId: "L-03" });
         Assert.DoesNotContain(actual.Lines, line => line.Id == "L-02");
         Assert.False(await dispatcher.DispatchNextAsync(ct));
+    }
+
+    [Fact]
+    public async Task RetryKeepsTheOriginalApprovalTraceAndCountsOneErpCommit()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var spans = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == ReleaseTelemetry.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Enqueue
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var counts = new ConcurrentDictionary<string, long>();
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, observer) =>
+        {
+            if (instrument.Meter.Name == ReleaseTelemetry.Name)
+                observer.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+        {
+            foreach (var tag in tags)
+                Assert.Equal("outcome", tag.Key);
+            counts.AddOrUpdate(instrument.Name, value, (_, total) => total + value);
+        });
+        metrics.Start();
+
+        using var erpApp = CreateErpApp(failFirstAck: true);
+        using var erpApi = erpApp.CreateClient();
+        var clock = new TestClock();
+        using var webApp = CreateWebApp(erpApp, clock);
+        using var webApi = webApp.CreateClient();
+        var release = await ImportAsync(webApi, BomPlanner.Read(DemoData.ImportJson), ct);
+        using var approved = await webApi.PostAsync($"/api/releases/{release.Id}/approval", null, ct);
+        using var duplicate = await webApi.PostAsync($"/api/releases/{release.Id}/approval", null, ct);
+        Assert.Equal(HttpStatusCode.Accepted, approved.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, duplicate.StatusCode);
+
+        Assert.True(await CreateDispatcher(erpApi, webApp, clock).DispatchNextAsync(ct));
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.True(await CreateDispatcher(erpApi, webApp, clock).DispatchNextAsync(ct));
+
+        var producer = Assert.Single(spans, span => span.GetTagItem("publish.enqueued") is true);
+        Assert.Equal("release.approve", producer.OperationName);
+        var attempts = spans.Where(span => span.OperationName == "publish.attempt").ToArray();
+        Assert.Equal(new[] { "Retry scheduled", "Published" }, attempts.Select(x => x.GetTagItem("publish.outcome")));
+        Assert.All(attempts, span =>
+        {
+            Assert.Equal(producer.TraceId, span.TraceId);
+            Assert.Equal(producer.SpanId, span.ParentSpanId);
+            Assert.Equal(release.Id.ToString(), span.GetTagItem("release.id"));
+        });
+        Assert.Equal(1, counts["releasehub.imports"]);
+        Assert.Equal(1, counts["releasehub.approvals"]);
+        Assert.Equal(2, counts["releasehub.publish.attempts"]);
+        Assert.Equal(1, counts["releasehub.erp.commits"]);
+        Assert.Equal(1, counts["releasehub.erp.replays"]);
+        Assert.Equal(release.Id, Assert.Single(await ReceiptsAsync(erpApi, ct)).ReleaseId);
+    }
+
+    [Fact]
+    public async Task ReadinessChecksTheServicesOwnDatabaseWhileLivenessStaysAvailable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Keep the intentional connection failure out of the test runner's error output.
+        using var factory = CreateErpApp(failFirstAck: false);
+        using var erpApp = factory.WithWebHostBuilder(host => host.ConfigureLogging(logs => logs.ClearProviders()));
+        using var erpApi = erpApp.CreateClient();
+        using var webApp = CreateWebApp(erpApp, new TestClock());
+        using var webApi = webApp.CreateClient();
+        Assert.Equal("Healthy", await webApi.GetStringAsync("/health", ct));
+        Assert.Equal("Healthy", await erpApi.GetStringAsync("/health", ct));
+
+        // Only remove the randomly named disposable ERP database created by this test.
+        await using var postgres = new NpgsqlConnection(adminConnection);
+        await postgres.OpenAsync(ct);
+        await ExecuteAsync(postgres, $"DROP DATABASE {erpName} WITH (FORCE)", ct);
+        using var readiness = await erpApi.GetAsync("/health", ct);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, readiness.StatusCode);
+        Assert.Equal("Healthy", await erpApi.GetStringAsync("/alive", ct));
+        Assert.Equal("Healthy", await webApi.GetStringAsync("/health", ct));
     }
 
     [Fact]
@@ -260,7 +348,8 @@ public sealed class PublishRecoveryTests : IAsyncLifetime
         });
 
     private static PublishDispatcher CreateDispatcher(HttpClient erpApi, WebApplicationFactory<WebEntryPoint> app, TimeProvider clock) =>
-        new(app.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>(), new ErpClient(erpApi), clock);
+        new(app.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>(), new ErpClient(erpApi), clock,
+            app.Services.GetRequiredService<ILogger<PublishDispatcher>>());
 
     private static async Task<ReleaseDetails> ImportAsync(HttpClient client, BomImport input, CancellationToken ct)
     {

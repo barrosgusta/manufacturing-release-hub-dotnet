@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using ReleaseHub;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddReleaseHubDefaults<ErpDb>(ReleaseTelemetry.Name);
 builder.Services.AddDbContext<ErpDb>((services, options) =>
 {
     var connection = services.GetRequiredService<IConfiguration>().GetConnectionString("erpdb")
@@ -18,7 +19,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.EnsureCreatedAsync();
 }
 
-app.MapGet("/health", () => Results.Ok());
+app.MapReleaseHubHealth();
 app.MapGet("/api/assemblies/{id}", async (string id, ErpDb db, CancellationToken ct) =>
 {
     var record = await db.Assemblies.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -41,6 +42,17 @@ app.MapGet("/api/assemblies/{id}/receipts/{releaseId:guid}", async (
 app.MapPost("/api/assemblies/{id}/publishes", async (
     string id, ErpPublishRequest request, ErpDb db, IConfiguration configuration, CancellationToken ct) =>
 {
+    using var activity = ReleaseTelemetry.Activities.StartActivity("erp.publish");
+    activity?.SetTag("release.id", request.ReleaseId.ToString());
+
+    void RecordReceipt(string outcome, int version)
+    {
+        activity?.SetTag("erp.receipt", outcome);
+        activity?.SetTag("erp.version", version);
+        app.Logger.LogInformation("ERP receipt {Outcome} for release {ReleaseId} at version {ErpVersion}",
+            outcome, request.ReleaseId, version);
+    }
+
     // Serializing writers on the assembly row makes both the version check and
     // receipt lookup atomic with respect to another publisher.
     await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -57,6 +69,8 @@ app.MapPost("/api/assemblies/{id}/publishes", async (
     {
         if (existing.AssemblyId != id || existing.RequestHash != hash)
             return Results.Conflict();
+        ReleaseTelemetry.ErpReplays.Add(1);
+        RecordReceipt("replayed", existing.Version);
         return Results.Ok(new ErpReceipt(existing.ReleaseId, existing.Revision, existing.Version));
     }
 
@@ -81,6 +95,8 @@ app.MapPost("/api/assemblies/{id}/publishes", async (
     });
     await db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
+    ReleaseTelemetry.ErpCommits.Add(1);
+    RecordReceipt("committed", assembly.Version);
 
     if (configuration.GetValue<bool>("Erp:FailFirstAck"))
         return Results.Problem("Synthetic acknowledgement failure after commit.", statusCode: 503);

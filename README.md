@@ -6,6 +6,33 @@ A local .NET demo for reviewing and publishing revisions of a manufacturing bill
 
 Install the .NET 11 SDK and PostgreSQL 18 server binaries. On macOS, Homebrew provides the server binaries with `brew install postgresql@18`. The scripts also use Bash, OpenSSL and curl.
 
+### With the Aspire dashboard
+
+```bash
+./scripts/aspire.sh
+```
+
+The script restores the pinned Aspire CLI and creates two disposable databases on a local PostgreSQL instance (port `55490` by default). The AppHost starts **mock-erp**, **portal** and **worker** in dependency order. Open the private dashboard login URL printed in the terminal, then follow the **portal** HTTP link. The dashboard uses HTTP on loopback. Keep its login token local. Press Ctrl+C to stop the demo and remove its databases.
+
+If you prefer containerized PostgreSQL, run `dotnet tool restore` and `dotnet aspire run` from the repo root with Docker running. The AppHost will provision PostgreSQL 18 and both databases.
+
+#### Follow a failed acknowledgement
+
+1. In the portal, select **Load sample**, **Preview changes**, then **Approve and publish**. Watch the history change from **Retry scheduled** to **Published**.
+2. In **Traces**, find `release.approve`. The worker's two `publish.attempt` spans share the approval trace. The first ERP call committed the revision before returning a deliberate HTTP 503. The second returned HTTP 200 with the saved receipt. The trace shows an error for that first request even though the release succeeded.
+3. In **Structured logs**, search for the release ID from the portal URL to see the import, approval, dispatch and ERP records. Import is a separate user action with its own trace.
+4. In **Metrics**, select **ReleaseHub**. For a fresh sample, expect two `releasehub.publish.attempts`, one `releasehub.erp.commits` and one `releasehub.erp.replays`. Check `/api/assemblies/FRAME-01/receipts` on **mock-erp** to confirm one durable receipt at version 2.
+
+With the .NET SDK on PATH, you can also inspect the running demo from a second terminal in the repo root.
+
+```bash
+dotnet aspire describe
+dotnet aspire otel spans --search publish.attempt
+dotnet aspire otel logs --search "ERP receipt"
+```
+
+### Without Aspire
+
 ```bash
 ./scripts/dev.sh
 ```
@@ -22,13 +49,19 @@ The Blazor portal and ASP.NET Core API create an immutable diff from the current
 
 A definitive ERP version conflict ends the job and calls for a new preview and approval. If an acknowledgement is still uncertain when publishing stops, the job enters **Needs reconciliation**. The worker checks the ERP by release ID without submitting another publish. A missing receipt leaves the outcome open, and a matching receipt records the published ERP version. The demo retains manual ERP lines through both diff generation and publishing. The fixture database and fault injection are designed for local development.
 
+### Observability and health
+
+The portal persists the W3C trace parent with the publish job at approval. A replacement worker can resume that trace after a restart. Jobs created without tracing still run. OpenTelemetry exports traces, structured logs and metrics when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured. Release IDs are kept out of metric labels. Counters describe activity during a process lifetime. The ERP receipt is the durable record.
+
+`/alive` checks the HTTP process. `/health` checks each service's own PostgreSQL connection. The Aspire worker also reports unhealthy after 30 seconds without a successful queue poll. Under `dev.sh` the worker runs without an HTTP listener.
+
 ## Verify
 
 ```bash
 ./scripts/test.sh
 ```
 
-The tests exercise the HTTP endpoints, EF Core migrations, worker dispatch, and the real PostgreSQL constraints. They prove one ERP receipt after concurrent dispatch and a post-commit retry, with the manual line preserved. They also cover reclaiming an interrupted worker’s lease, reconciliation after every publish acknowledgement is lost, exact quantity rendering, and rejection of a stale ERP preview.
+The tests exercise the HTTP endpoints, EF Core migrations, worker dispatch, and the real PostgreSQL constraints. They prove one ERP receipt after concurrent dispatch and a post-commit retry, with the manual line preserved. They also cover reclaiming an interrupted worker’s lease, reconciliation after every publish acknowledgement is lost, exact quantity rendering, rejection of a stale ERP preview, trace continuity, business counters and readiness during a database outage.
 
 On a Docker-capable machine, `dotnet test` runs the same tests with Testcontainers and the official PostgreSQL 18 image.
 

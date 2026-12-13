@@ -3,6 +3,7 @@ using ReleaseHub;
 using ReleaseHub.Web.Components;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddReleaseHubDefaults<ReleaseDb>(ReleaseTelemetry.Name);
 builder.Services.AddDbContextFactory<ReleaseDb>((services, options) =>
 {
     var connection = services.GetRequiredService<IConfiguration>().GetConnectionString("hubdb")
@@ -33,7 +34,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 app.UseStaticFiles();
 app.UseAntiforgery();
 
-app.MapGet("/health", () => Results.Ok());
+app.MapReleaseHubHealth();
 app.MapGet("/api/demo/bom", () => Results.Text(DemoData.ImportJson, "application/json"));
 app.MapPost("/api/releases", async (BomImport input, ReleaseService releases, CancellationToken ct) =>
 {

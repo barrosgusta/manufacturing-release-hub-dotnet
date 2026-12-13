@@ -16,7 +16,7 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130041126_ReconcileUnconfirmedPublishes";
+    public override string LastMigrationId => "20261213031834_PersistPublishTraceParent";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -86,6 +86,10 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasMaxLength(24)
                     .HasColumnType("character varying(24)");
+
+                b.Property<string>("TraceParent")
+                    .HasMaxLength(55)
+                    .HasColumnType("character varying(55)");
 
                 b.HasKey("ReleaseId");
 

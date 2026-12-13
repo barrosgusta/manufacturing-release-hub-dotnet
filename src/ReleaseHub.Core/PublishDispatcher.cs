@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace ReleaseHub;
 
-public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, ErpClient erp, TimeProvider clock)
+public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, ErpClient erp, TimeProvider clock,
+    ILogger<PublishDispatcher> logger)
 {
     private const int MaxAttempts = 5;
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
@@ -14,15 +17,21 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
         if (claim is null)
             return false;
 
+        // The producer may have exited. Missing context on older jobs starts a fresh trace.
+        ActivityContext.TryParse(claim.TraceParent, null, isRemote: true, out var parent);
+        using var activity = ReleaseTelemetry.Activities.StartActivity(
+            claim.ReconcileOnly ? "publish.reconcile" : "publish.attempt", ActivityKind.Consumer, parent);
+        activity?.SetTag("release.id", claim.Request.ReleaseId.ToString());
+        activity?.SetTag("publish.attempt", claim.Number);
         if (claim.ReconcileOnly)
         {
             var receipt = await erp.FindReceiptAsync(claim.AssemblyId, claim.Request, ct);
-            await RecordReceiptCheckAsync(claim, receipt, ct);
+            await RecordReceiptCheckAsync(claim, receipt, activity, ct);
         }
         else
         {
             var result = await erp.PublishAsync(claim.AssemblyId, claim.Request, clock.GetUtcNow(), ct);
-            await RecordDeliveryAsync(claim, result, ct);
+            await RecordDeliveryAsync(claim, result, activity, ct);
         }
 
         return true;
@@ -76,11 +85,11 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return new Claim(release.AssemblyId, token, job.AttemptCount, reconcileOnly,
+        return new Claim(release.AssemblyId, token, job.AttemptCount, reconcileOnly, job.TraceParent,
             new ErpPublishRequest(release.Id, release.Revision, plan.ExpectedVersion, plan.Lines));
     }
 
-    private async Task RecordDeliveryAsync(Claim claim, ErpPublishResult result, CancellationToken ct)
+    private async Task RecordDeliveryAsync(Claim claim, ErpPublishResult result, Activity? activity, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         var id = claim.Request.ReleaseId;
@@ -123,9 +132,15 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        activity?.SetTag("publish.outcome", attempt.Outcome);
+        if (result.Receipt is null)
+            activity?.SetStatus(ActivityStatusCode.Error, result.Error);
+        ReleaseTelemetry.Attempts.Add(1, new KeyValuePair<string, object?>("outcome", attempt.Outcome));
+        logger.LogInformation("Release {ReleaseId} attempt {Attempt} finished with {Outcome}. ERP version {ErpVersion}",
+            id, claim.Number, attempt.Outcome, job.ErpVersion);
     }
 
-    private async Task RecordReceiptCheckAsync(Claim claim, ErpReceipt? receipt, CancellationToken ct)
+    private async Task RecordReceiptCheckAsync(Claim claim, ErpReceipt? receipt, Activity? activity, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         await using var db = await database.CreateDbContextAsync(ct);
@@ -148,6 +163,10 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        var outcome = receipt is null ? "Waiting" : "Reconciled";
+        activity?.SetTag("publish.outcome", outcome);
+        ReleaseTelemetry.ReceiptChecks.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
+        logger.LogInformation("Receipt check for {ReleaseId} finished with {Outcome}", claim.Request.ReleaseId, outcome);
     }
 
     private static async Task<PublishJob> LockJobAsync(ReleaseDb db, Guid id, CancellationToken ct)
@@ -179,5 +198,6 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
         job.LeaseUntil = null;
     }
 
-    private sealed record Claim(string AssemblyId, Guid Token, int Number, bool ReconcileOnly, ErpPublishRequest Request);
+    private sealed record Claim(string AssemblyId, Guid Token, int Number, bool ReconcileOnly, string? TraceParent,
+        ErpPublishRequest Request);
 }

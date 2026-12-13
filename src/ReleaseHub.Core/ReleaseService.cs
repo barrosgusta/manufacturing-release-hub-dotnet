@@ -1,14 +1,18 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace ReleaseHub;
 
-public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpClient erp, TimeProvider clock)
+public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpClient erp, TimeProvider clock,
+    ILogger<ReleaseService> logger)
 {
     private static readonly JsonSerializerOptions JsonOptions = JsonSerializerOptions.Web;
 
     public async Task<ReleaseDetails> ImportAsync(BomImport input, CancellationToken ct = default)
     {
+        using var activity = ReleaseTelemetry.Activities.StartActivity("release.import");
         BomPlanner.Validate(input);
         var current = await erp.GetAssemblyAsync(input.AssemblyId, ct)
             ?? throw new ReleaseRuleException($"Assembly {input.AssemblyId} does not exist in the demo ERP.");
@@ -24,11 +28,16 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         };
         db.Releases.Add(release);
         await db.SaveChangesAsync(ct);
+        activity?.SetTag("release.id", release.Id.ToString());
+        ReleaseTelemetry.Imports.Add(1);
+        logger.LogInformation("Imported release {ReleaseId} for review", release.Id);
         return Details(release, null, []);
     }
 
     public async Task<ReleaseDetails?> ApproveAsync(Guid id, string reviewer, CancellationToken ct = default)
     {
+        using var activity = ReleaseTelemetry.Activities.StartActivity("release.approve", ActivityKind.Producer);
+        activity?.SetTag("release.id", id.ToString());
         await using var db = await database.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var matches = await db.Releases.FromSql($"""SELECT * FROM releases WHERE "Id" = {id} FOR UPDATE""").ToListAsync(ct);
@@ -36,7 +45,8 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         if (release is null)
             return null;
 
-        if (release.ApprovedAt is null)
+        var enqueue = release.ApprovedAt is null;
+        if (enqueue)
         {
             var now = clock.GetUtcNow();
             release.ApprovedAt = now;
@@ -44,6 +54,7 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
             db.PublishJobs.Add(new PublishJob
             {
                 ReleaseId = id,
+                TraceParent = activity?.IdFormat == ActivityIdFormat.W3C ? activity.Id : null,
                 State = PublishState.Pending,
                 NextAttemptAt = now
             });
@@ -51,6 +62,12 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         }
 
         await tx.CommitAsync(ct);
+        activity?.SetTag("publish.enqueued", enqueue);
+        if (enqueue)
+        {
+            ReleaseTelemetry.Approvals.Add(1);
+            logger.LogInformation("Approved release {ReleaseId} and queued publication", id);
+        }
         return await GetAsync(id, ct);
     }
 

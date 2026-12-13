@@ -1,0 +1,5 @@
+{
+  "appHost": {
+    "path": "src/ReleaseHub.AppHost/ReleaseHub.AppHost.csproj"
+  }
+}
