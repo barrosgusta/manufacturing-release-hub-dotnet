@@ -99,6 +99,83 @@ public sealed class AccessTests : ReleaseIntegrationTest
     }
 
     [Fact]
+    public async Task DualRoleUserCannotApproveOwnImportAcrossApiAndPortal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var client = Client(web);
+        var input = BomPlanner.Read(DemoData.ImportJson);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            provider.Token(ReleaseAccess.Importer, Reviewer, additionalRole: ReleaseAccess.Approver));
+        var own = await ImportAsync(client, input, ct);
+        using var denied = await client.PostAsJsonAsync($"/api/releases/{own.Id}/approval",
+            new { approvedBy = "Another reviewer" }, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Empty((await client.GetFromJsonAsync<ReleasePage>("/api/releases?status=Ready", ct))!.Items);
+        Assert.Null((await StatusAsync(client, own.Id, ct)).ApprovedAt);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", provider.Token(ReleaseAccess.Importer));
+        var other = await ImportAsync(client, input with { Revision = "Other" }, ct);
+        using var forbiddenQueue = await client.GetAsync("/api/releases?status=Ready", ct);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenQueue.StatusCode);
+        var history = await client.GetStringAsync("/api/releases", ct);
+        Assert.Contains(own.Id.ToString(), history);
+        Assert.Contains(other.Id.ToString(), history);
+        Assert.DoesNotContain(Reviewer, history);
+        Assert.DoesNotContain(Engineer, history);
+        Assert.DoesNotContain("plan", history);
+        Assert.DoesNotContain(Reviewer, await client.GetStringAsync($"/api/releases/{own.Id}", ct));
+
+        using var browser = Client(web);
+        using var challenge = await browser.GetAsync("/", ct);
+        using var callback = await browser.PostAsync("/signin-oidc",
+            provider.Callback(challenge.Headers.Location!, ReleaseAccess.Approver), ct);
+        var inbox = await browser.GetStringAsync("/", ct);
+        Assert.Contains(other.Id.ToString(), inbox);
+        Assert.DoesNotContain(own.Id.ToString(), inbox);
+        var html = await browser.GetStringAsync($"/?release={own.Id}", ct);
+        Assert.Contains("Another approver must review it", html);
+        Assert.DoesNotContain("Approve and publish", html);
+        var database = web.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>();
+        await using var db = await database.CreateDbContextAsync(ct);
+        Assert.Empty(await db.PublishJobs.ToListAsync(ct));
+        Assert.Equal("Imported", (await db.ReleaseEvents.SingleAsync(x => x.ReleaseId == own.Id, ct)).Action);
+    }
+
+    [Fact]
+    public async Task ConcurrentReviewersProduceOneMatchingApprovalAndJob()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var client = Client(web);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", provider.Token(ReleaseAccess.Importer));
+        var release = await ImportAsync(client, BomPlanner.Read(DemoData.ImportJson), ct);
+
+        async Task ApproveAs(string subject)
+        {
+            using var reviewer = Client(web);
+            reviewer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                provider.Token(ReleaseAccess.Approver, subject));
+            using var response = await reviewer.PostAsync($"/api/releases/{release.Id}/approval", null, ct);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        }
+        var second = Guid.NewGuid().ToString();
+        await Task.WhenAll(ApproveAs(Reviewer), ApproveAs(second));
+        var factory = web.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var saved = await db.Releases.SingleAsync(ct);
+        var entry = await db.ReleaseEvents.SingleAsync(e => e.Action == "Approved", ct);
+        Assert.Contains(saved.ApprovedBySubject, new[] { $"{Tenant}/{Reviewer}", $"{Tenant}/{second}" });
+        Assert.Equal(saved.ApprovedBySubject, entry.ActorSubject);
+        Assert.Equal(saved.ApprovedAt, entry.OccurredAt);
+        Assert.Equal(saved.Id, (await db.PublishJobs.SingleAsync(ct)).ReleaseId);
+    }
+
+    [Fact]
     public async Task RoleBoundariesAndFirstApproverIdentitySurviveRepeatedApproval()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -128,7 +205,7 @@ public sealed class AccessTests : ReleaseIntegrationTest
         Assert.Null((await StatusAsync(client, release.Id, ct)).ApprovedAt);
         using var approved = await client.PostAsJsonAsync(approval, new { approvedBy = "Impersonated" }, ct);
         Assert.Equal(HttpStatusCode.Accepted, approved.StatusCode);
-        As(ReleaseAccess.Approver);
+        As(ReleaseAccess.Approver, Guid.NewGuid().ToString());
         using var duplicate = await client.PostAsync(approval, null, ct);
         Assert.Equal(HttpStatusCode.Accepted, duplicate.StatusCode);
 

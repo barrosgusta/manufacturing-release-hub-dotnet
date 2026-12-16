@@ -23,6 +23,7 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         var release = new Release
         {
             Id = Guid.NewGuid(),
+            ImportedBy = actor.DisplayName,
             ImportedBySubject = actor.Subject,
             AssemblyId = input.AssemblyId,
             Revision = input.Revision,
@@ -30,11 +31,13 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
             CreatedAt = clock.GetUtcNow()
         };
         db.Releases.Add(release);
+        var imported = ReleaseEvent.Record(release.Id, release.CreatedAt, actor, "Imported");
+        db.ReleaseEvents.Add(imported);
         await db.SaveChangesAsync(ct);
         activity?.SetTag("release.id", release.Id.ToString());
         ReleaseTelemetry.Imports.Add(1);
         logger.LogInformation("Imported release {ReleaseId} for review", release.Id);
-        return Details(release, null, []);
+        return Details(release, null, [], [imported.ToEntry()]);
     }
 
     public async Task<ReleaseDetails?> ApproveAsync(Guid id, ReleaseActor reviewer, CancellationToken ct = default)
@@ -48,6 +51,10 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         if (release is null)
             return null;
 
+        // Check the locked row. Neither a client-supplied name nor a second role can authorize self-approval.
+        if (ApprovalPolicy.Restriction(release.ImportedBySubject, reviewer) is { } reason)
+            throw new ApprovalDeniedException(reason);
+
         var enqueue = release.ApprovedAt is null;
         if (enqueue)
         {
@@ -55,6 +62,7 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
             release.ApprovedAt = now;
             release.ApprovedBy = reviewer.DisplayName;
             release.ApprovedBySubject = reviewer.Subject;
+            db.ReleaseEvents.Add(ReleaseEvent.Record(id, now, reviewer, "Approved", "Queued for publication."));
             db.PublishJobs.Add(new PublishJob
             {
                 ReleaseId = id,
@@ -87,15 +95,20 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         var job = await db.PublishJobs.AsNoTracking().SingleOrDefaultAsync(x => x.ReleaseId == id, ct);
         var attempts = await db.PublishAttempts.AsNoTracking().Where(x => x.ReleaseId == id)
             .OrderBy(x => x.Number).ToListAsync(ct);
+        var audit = await db.ReleaseEvents.AsNoTracking().Where(x => x.ReleaseId == id)
+            .OrderBy(x => x.Id).Select(x => new AuditEntry(x.Action, x.OccurredAt, x.ActorName, x.Detail))
+            .ToListAsync(ct);
         await tx.CommitAsync(ct);
-        return Details(release, job, attempts);
+        return Details(release, job, attempts, audit);
     }
 
     public static PublishPlan ReadPlan(Release release) =>
         JsonSerializer.Deserialize<PublishPlan>(release.PlanJson, JsonOptions)!;
 
-    private static ReleaseDetails Details(Release release, PublishJob? job, IReadOnlyList<PublishAttempt> attempts) =>
+    private static ReleaseDetails Details(Release release, PublishJob? job, IReadOnlyList<PublishAttempt> attempts,
+        IReadOnlyList<AuditEntry> audit) =>
         new(release.Id, release.AssemblyId, release.Revision, ReadPlan(release), release.CreatedAt,
             release.ApprovedBy, release.ApprovedAt, job?.State.ToString() ?? "In review",
-            job?.ErpVersion, job?.Error, attempts, job?.ReconciledAt);
+            job?.ErpVersion, job?.Error, attempts, job?.ReconciledAt, release.ImportedBy, audit)
+        { ImportedBySubject = release.ImportedBySubject };
 }

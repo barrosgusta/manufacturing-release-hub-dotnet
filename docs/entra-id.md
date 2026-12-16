@@ -28,7 +28,7 @@ Under **App roles** on each registration, [create enabled roles for Users/Groups
 | `Release.Importer` | Read releases, load the example BOM and import a revision |
 | `Release.Approver` | Read releases and approve a revision for publication |
 
-An account without a recognized role has no workspace access. Roles are additive. Use separate importer and approver accounts to demonstrate a handoff. Someone with both roles can approve their own work. Sign out and back in to refresh assignments. Portal sessions expire after one hour.
+An account without a recognized role has no workspace access. Use separate importer and approver accounts. A user with both roles can import revisions and approve other people's work. The server rejects self-approval even if the user changes roles after import. Sign out and back in to refresh assignments. Portal sessions expire after one hour.
 
 ## Configure the local web project
 
@@ -62,9 +62,9 @@ If you change `RELEASE_HUB_WEB_PORT` for the native launcher, update the registe
 
 ## Verify with test users
 
-1. As an importer, load the sample and preview its changes. Copy the resulting `/?release=…` URL. Keep the launcher running throughout the handoff.
-2. Open that URL in a separate browser profile as a viewer. Verify that you can inspect the diff and that both write actions are absent.
-3. Open the link as an approver and select **Approve and publish**. Verify the signed-in name, the retry after the simulated HTTP 503 and the final **Published** status. The importer and viewer tabs update automatically. Check for one mock ERP receipt as described in the [walkthrough](../README.md#follow-a-failed-acknowledgement).
+1. As an importer, load the sample and preview its changes. If you also have approval rights, select **New import** first. Verify that your revision appears in **All releases** and stays out of your own **Ready for me** queue. Keep the launcher running throughout the handoff.
+2. In a separate browser profile as a viewer, find the revision under **All releases**. Verify that you can inspect the diff and that both write actions are absent.
+3. As a different approver, open **Ready for me**, select the revision and choose **Approve and publish**. Verify the two identities in the audit trail, the retry after the simulated HTTP 503 and the final **Published** status. Open release details update automatically. Check for one mock ERP receipt as described in the [walkthrough](../README.md#follow-a-failed-acknowledgement).
 4. Sign out. Opening the protected page again should start a new sign-in. To check the API independently, send the delegated access token in the `Authorization: Bearer` header on `GET /api/releases/{id}`. Try `POST /api/releases` as a viewer and expect HTTP 403.
 
 The API [checks the token issuer, audience, tenant and user identity](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation) along with signature and lifetime. An invalid or missing bearer token, including a portal cookie by itself, gets HTTP 401. A valid token missing either the delegated scope or the required role gets HTTP 403. App-only access is unsupported. The database uses the tenant and user object IDs (`tid/oid`) for attribution. A request body cannot choose the reviewer.

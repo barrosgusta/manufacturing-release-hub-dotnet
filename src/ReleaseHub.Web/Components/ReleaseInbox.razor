@@ -1,0 +1,150 @@
+@inject ReleaseDirectory Directory
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<section class="panel inbox" aria-label="Release list">
+    <nav class="inbox-tabs" aria-label="Release views">
+        @if (Reviewer is not null)
+        {
+            <a href="/?view=inbox&status=Ready" aria-current="@(IsReady ? "page" : null)">Ready for me</a>
+        }
+        <a href="/?view=inbox" aria-current="@(!IsReady ? "page" : null)">All releases</a>
+        <a class="reload" href="@Navigation.Uri" data-enhance-nav="false">Refresh</a>
+    </nav>
+
+    <form class="search-bar" method="get" action="/" role="search">
+        <input type="hidden" name="view" value="inbox" />
+        <label>Assembly or revision
+            <input type="search" name="q" maxlength="50" value="@Query" placeholder="Search releases" />
+        </label>
+        @if (IsReady)
+        {
+            <input type="hidden" name="status" value="Ready" />
+        }
+        else
+        {
+            <label>Status
+                <select name="status">
+                    <option value="">Any status</option>
+                    <option value="InReview" selected="@(Filter == ReleaseDirectory.InReview)">In review</option>
+                    @foreach (var state in Enum.GetValues<PublishState>())
+                    {
+                        <option value="@state" selected="@(Filter == state.ToString())">@ReleaseStatus.Text(state.ToString())</option>
+                    }
+                </select>
+            </label>
+        }
+        <button type="submit" class="button primary">Search</button>
+        <a class="button secondary" href="@(IsReady ? "/?view=inbox&status=Ready" : "/?view=inbox")">Reset</a>
+    </form>
+
+    @if (Error is not null)
+    {
+        <p class="panel-content" role="alert">@Error</p>
+    }
+    else if (Result is null)
+    {
+        <p class="panel-content" role="status">Loading releases…</p>
+    }
+    else if (Result.Items.Count == 0)
+    {
+        <div class="panel-content empty-inbox" role="status">
+            @if (Result.Total > 0)
+            {
+                <p>This page has no releases. <a href="@PageUrl(1)">Go to the first page</a></p>
+            }
+            else if (!string.IsNullOrWhiteSpace(Query) || (!IsReady && !string.IsNullOrEmpty(Filter)))
+            {
+                <h2>No matching releases</h2><p>Try a shorter search or reset the filters.</p>
+            }
+            else if (IsReady)
+            {
+                <h2>No reviews waiting</h2><p>New imports from other people appear here. Track your own work in All releases.</p>
+            }
+            else
+            {
+                <h2>No releases yet</h2><p>Revisions appear here after an importer previews a bill of materials.</p>
+            }
+        </div>
+    }
+    else
+    {
+        <table class="release-list">
+            <caption class="sr-only">Releases, newest first</caption>
+            <thead>
+                <tr><th scope="col">Assembly</th><th scope="col">Imported by</th><th scope="col">Submitted (UTC)</th><th scope="col">Status</th><th scope="col">Approved by</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var item in Result.Items)
+                {
+                    <tr @key="item.Id">
+                        <td>
+                            <a href="/?release=@item.Id">@item.AssemblyId · @item.Revision</a>
+                            <small>@item.Id.ToString("N")[..8]</small>
+                        </td>
+                        <td data-label="Imported by">@(item.ImportedBy ?? "Unknown")</td>
+                        <td data-label="Submitted (UTC)"><time datetime="@item.CreatedAt.ToString("O")">@item.CreatedAt.ToString("dd MMM yyyy · HH:mm")</time></td>
+                        <td data-label="Status"><span class="status @ReleaseStatus.Css(item.Status)">@ReleaseStatus.Text(item.Status)</span></td>
+                        <td data-label="Approved by">@(item.ApprovedBy ?? "—")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <div class="panel-footer">
+            <span>@Result.Total @(Result.Total == 1 ? "release" : "releases") · Page @Result.Page of @Result.PageCount</span>
+            <nav aria-label="Release pages" class="workspace-nav">
+                @if (Result.Page > 1)
+                {
+                    <a class="button secondary" href="@PageUrl(Result.Page - 1)">Previous</a>
+                }
+                @if (Result.Page < Result.PageCount)
+                {
+                    <a class="button secondary" href="@PageUrl(Result.Page + 1)">Next</a>
+                }
+            </nav>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public ReleaseActor? Reviewer { get; set; }
+    [Parameter] public bool DefaultToReady { get; set; }
+    [SupplyParameterFromQuery(Name = "q")] private string? Query { get; set; }
+    [SupplyParameterFromQuery(Name = "status")] private string? Status { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private string? Page { get; set; }
+
+    private readonly CancellationTokenSource stopping = new();
+    // Reuse the server-rendered page when the interactive circuit connects.
+    // The parent keys this component by URL, so every filter or page change gets a fresh query.
+    [PersistentState] public ReleasePage? Result { get; set; }
+    private string? Error { get; set; }
+    private string? Filter => Status ?? (DefaultToReady ? ReleaseDirectory.Ready : null);
+    private bool IsReady => Filter == ReleaseDirectory.Ready && Reviewer is not null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Result is not null)
+            return;
+        var page = Page is null ? 1 : int.TryParse(Page, out var number) ? number : 0;
+        try
+        {
+            Result = await Directory.SearchAsync(Query, Filter, page, Reviewer, stopping.Token);
+        }
+        catch (ReleaseRuleException error) { Error = error.Message; }
+    }
+
+    private string PageUrl(int page) => Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString("/",
+        new Dictionary<string, string?>
+        {
+            ["view"] = "inbox",
+            ["q"] = Query,
+            ["status"] = Filter,
+            ["page"] = page.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        });
+
+    public void Dispose()
+    {
+        stopping.Cancel();
+        stopping.Dispose();
+    }
+}

@@ -8,6 +8,7 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
     ILogger<PublishDispatcher> logger)
 {
     private const int MaxAttempts = 5;
+    private static readonly ReleaseActor Worker = new("system:publisher", "Publishing worker");
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReceiptCheckInterval = TimeSpan.FromSeconds(30);
 
@@ -63,6 +64,7 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
                 expired.Outcome = "Lease expired";
                 expired.Detail = "The worker stopped before recording an ERP acknowledgement.";
                 expired.FinishedAt = now;
+                db.ReleaseEvents.Add(ReleaseEvent.Record(job.ReleaseId, now, Worker, expired.Outcome, expired.Detail));
             }
 
             job.HasUnconfirmedDelivery = true;
@@ -130,6 +132,8 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
             attempt.Outcome = "Failed";
         }
 
+        db.ReleaseEvents.Add(ReleaseEvent.Record(id, now, Worker, attempt.Outcome,
+            result.Receipt is { } receipt ? $"ERP version {receipt.Version}." : attempt.Detail));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         activity?.SetTag("publish.outcome", attempt.Outcome);
@@ -154,6 +158,8 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
         {
             MarkPublished(job, receipt);
             job.ReconciledAt = now;
+            db.ReleaseEvents.Add(ReleaseEvent.Record(job.ReleaseId, now, Worker, "Receipt recovered",
+                $"Confirmed ERP version {receipt.Version} without resubmitting."));
         }
         else
         {

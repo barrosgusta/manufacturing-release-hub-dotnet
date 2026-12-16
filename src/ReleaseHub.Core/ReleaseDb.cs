@@ -7,15 +7,27 @@ public sealed class ReleaseDb(DbContextOptions<ReleaseDb> options) : DbContext(o
     public DbSet<Release> Releases => Set<Release>();
     public DbSet<PublishJob> PublishJobs => Set<PublishJob>();
     public DbSet<PublishAttempt> PublishAttempts => Set<PublishAttempt>();
+    public DbSet<ReleaseEvent> ReleaseEvents => Set<ReleaseEvent>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
         model.Entity<Release>(entity =>
         {
-            entity.ToTable("releases");
+            entity.ToTable("releases", table => table.HasCheckConstraint("ck_separate_reviewer",
+                """
+                "ApprovedAt" IS NULL OR ("ImportedBySubject" IS NOT NULL AND "ApprovedBySubject" IS NOT NULL
+                    AND "ImportedBySubject" <> "ApprovedBySubject")
+                """));
+            entity.HasIndex(x => new { x.CreatedAt, x.Id });
             entity.Property(x => x.PlanJson).HasColumnType("jsonb");
             entity.Property(x => x.AssemblyId).HasMaxLength(50);
             entity.Property(x => x.Revision).HasMaxLength(50);
+        });
+        model.Entity<ReleaseEvent>(entity =>
+        {
+            entity.ToTable("release_events");
+            entity.HasOne<Release>().WithMany().HasForeignKey(x => x.ReleaseId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => new { x.ReleaseId, x.Id });
         });
         model.Entity<PublishJob>(entity =>
         {
@@ -42,6 +54,7 @@ public sealed class Release
     public required string Revision { get; init; }
     public required string PlanJson { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
+    public string? ImportedBy { get; init; }
     public string? ImportedBySubject { get; init; }
     public string? ApprovedBySubject { get; set; }
     public string? ApprovedBy { get; set; }
@@ -77,4 +90,11 @@ public sealed class PublishAttempt
 
 public sealed record ReleaseDetails(Guid Id, string AssemblyId, string Revision, PublishPlan Plan,
     DateTimeOffset CreatedAt, string? ApprovedBy, DateTimeOffset? ApprovedAt, string Status,
-    int? ErpVersion, string? Error, IReadOnlyList<PublishAttempt> Attempts, DateTimeOffset? ReconciledAt);
+    int? ErpVersion, string? Error, IReadOnlyList<PublishAttempt> Attempts, DateTimeOffset? ReconciledAt,
+    string? ImportedBy, IReadOnlyList<AuditEntry> Audit)
+{
+    internal string? ImportedBySubject { get; init; }
+
+    public string? ApprovalRestriction(ReleaseActor reviewer) =>
+        ApprovalPolicy.Restriction(ImportedBySubject, reviewer);
+}

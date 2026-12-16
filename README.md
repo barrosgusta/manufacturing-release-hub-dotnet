@@ -53,7 +53,7 @@ A definitive ERP version conflict ends the job and calls for a new preview and a
 
 ### Identity and permissions
 
-Both launchers default to a loopback-only Development demo. Morgan Demo can perform the whole workflow. The web app requires an explicit authentication mode when started directly. Missing or invalid Entra settings stop startup.
+Both launchers default to a loopback-only Development demo. The server simulates two people in one browser. Alex Demo imports the revision and Morgan Demo reviews it. This lets one person explore the handoff without signing in. Starting the web app directly requires an explicit authentication mode. Missing or invalid Entra settings stop startup.
 
 In [Entra mode](docs/entra-id.md), the Blazor portal uses OpenID Connect and a secure session cookie. The API accepts delegated access tokens for its own audience. Both enforce the same role policies on the server.
 
@@ -63,7 +63,17 @@ In [Entra mode](docs/entra-id.md), the Blazor portal uses OpenID Connect and a s
 | `Release.Importer` | Yes | Yes | No |
 | `Release.Approver` | Yes | No | Yes |
 
-The importer shares a release URL with the reviewer. The database records the importer and first approver using stable tenant and object IDs. Repeating approval preserves that attribution and the original publish job. Role grants add up, so assign the two write roles to different people for separate review.
+**Two-person approval** applies even when an Entra user holds both write roles. The service compares tenant and object IDs under a row lock. PostgreSQL also checks that new approvals have distinct identities. Repeated approval by an eligible reviewer preserves the first approver and the original job. An older pending revision with no recorded importer needs a fresh import.
+
+### Review a release
+
+1. Preview the sample and open **Release inbox**. Approvers see **Ready for me**, which excludes their own imports. Select **Refresh** to check for new work.
+2. Open the assembly and compare quantities. Select **Approve and publish**. The audit trail shows who imported the revision, who approved it and how each delivery attempt ended. Expand **Publish history** for attempt numbers and start times.
+3. Return to **All releases** and filter by **Published**. Search by assembly or revision. Each page contains up to ten releases, newest first.
+
+The API exposes the same list at `GET /api/releases?q=frame&status=Ready&page=1`. Omit `status` for all releases. Supported values are `Ready` (approvers only), `InReview`, `Pending`, `Publishing`, `NeedsReconciliation`, `Failed` and `Published`. The list query projects summary fields in PostgreSQL. Use `GET /api/releases/{id}` for the full plan, attempts and ordered audit entries.
+
+Each business event commits with its corresponding state change. A PostgreSQL trigger blocks updates, deletes and truncation of the audit table. The application returns actor display names and keeps identity keys in the database. The migration preserves historical approvals and starts recording events from installation onward.
 
 ### Observability and health
 
@@ -81,6 +91,6 @@ The tests exercise the HTTP endpoints, EF Core migrations, worker dispatch, and 
 
 On a Docker-capable machine, `dotnet test` runs the same tests with Testcontainers and the official PostgreSQL 18 image.
 
-The [access tests](tests/ReleaseHub.IntegrationTests/AccessTests.cs) replace Entra discovery and token exchange locally. They exercise the real sign-in callback, session cookie, sign-out protection, API token validation and role checks without tenant credentials.
+The [access tests](tests/ReleaseHub.IntegrationTests/AccessTests.cs) replace Entra discovery and token exchange locally. They exercise the real sign-in callback, session cookie, sign-out protection, API token validation, self-approval denial and competing reviewers without tenant credentials. The [workflow tests](tests/ReleaseHub.IntegrationTests/WorkflowTests.cs) cover pagination, legacy data, append-only history and rollback when an audit write fails.
 
 GitHub Actions builds the Release configuration and runs this PostgreSQL integration suite on pull requests and pushes to `main`.

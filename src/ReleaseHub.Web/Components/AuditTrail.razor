@@ -1,0 +1,25 @@
+<section class="panel" aria-labelledby="audit-heading">
+    <div class="panel-header"><h2 id="audit-heading">Audit trail</h2></div>
+    <div class="panel-content" aria-live="polite">
+        @if (Release.Audit.Count == 0 || Release.Audit[0].Action != "Imported")
+        {
+            <p class="empty">This release predates audit tracking. Earlier events are unavailable.</p>
+        }
+        <ol class="audit">
+            @foreach (var entry in Release.Audit)
+            {
+                <li>
+                    <strong>@entry.Action</strong>
+                    <span>@entry.Actor</span>
+                    <time datetime="@entry.OccurredAt.ToString("O")">@entry.OccurredAt.ToString("dd MMM yyyy · HH:mm:ss") UTC</time>
+                    @if (entry.Detail is not null) { <p>@entry.Detail</p> }
+                </li>
+            }
+        </ol>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public ReleaseDetails Release { get; set; } = default!;
+}

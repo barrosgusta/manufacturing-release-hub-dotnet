@@ -1,0 +1,30 @@
+<details class="panel history">
+    <summary>Publish history <span>@Release.Attempts.Count @(Release.Attempts.Count == 1 ? "attempt" : "attempts")</span></summary>
+    <div class="panel-content" aria-live="polite">
+        @if (Release.Attempts.Count == 0)
+        {
+            <p class="empty">@(Release.ApprovedAt is null ? "Delivery starts after approval." : "Waiting for the publishing worker.")</p>
+        }
+        else
+        {
+            <ol class="attempts">
+                @foreach (var attempt in Release.Attempts)
+                {
+                    <li @key="attempt.Number">
+                        <span class="attempt-number">@attempt.Number</span>
+                        <div>
+                            <strong>@attempt.Outcome</strong>
+                            @if (attempt.Detail is not null) { <p>@attempt.Detail</p> }
+                            <time datetime="@attempt.StartedAt.ToString("O")">@attempt.StartedAt.ToString("HH:mm:ss") UTC</time>
+                        </div>
+                    </li>
+                }
+            </ol>
+        }
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired]
+    public ReleaseDetails Release { get; set; } = default!;
+}

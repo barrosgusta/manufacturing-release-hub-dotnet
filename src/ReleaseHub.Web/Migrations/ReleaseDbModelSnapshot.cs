@@ -16,7 +16,7 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261213073418_RecordReleaseActors";
+    public override string LastMigrationId => "20261216013850_ApprovalWorkflow";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -121,6 +121,9 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<string>("ImportedBy")
+                    .HasColumnType("text");
+
                 b.Property<string>("ImportedBySubject")
                     .HasColumnType("text");
 
@@ -135,7 +138,48 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.ToTable("releases");
+                b.HasIndex("CreatedAt", "Id");
+
+                b.ToTable("releases", t =>
+                    {
+                        t.HasCheckConstraint("ck_separate_reviewer", "\"ApprovedAt\" IS NULL OR (\"ImportedBySubject\" IS NOT NULL AND \"ApprovedBySubject\" IS NOT NULL\n    AND \"ImportedBySubject\" <> \"ApprovedBySubject\")");
+                    });
+            });
+
+        modelBuilder.Entity("ReleaseHub.ReleaseEvent", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Action")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ActorName")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ActorSubject")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Detail")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("OccurredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("ReleaseId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ReleaseId", "Id");
+
+                b.ToTable("release_events");
             });
 
         modelBuilder.Entity("ReleaseHub.PublishAttempt", b =>
@@ -153,6 +197,15 @@ partial class ReleaseDbModelSnapshot : ModelSnapshot
                     .WithOne()
                     .HasForeignKey("ReleaseHub.PublishJob", "ReleaseId")
                     .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ReleaseHub.ReleaseEvent", b =>
+            {
+                b.HasOne("ReleaseHub.Release", null)
+                    .WithMany()
+                    .HasForeignKey("ReleaseId")
+                    .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
             });
 #pragma warning restore 612, 618

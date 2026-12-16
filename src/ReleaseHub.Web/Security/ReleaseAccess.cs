@@ -31,12 +31,15 @@ public static class ReleaseAccess
         });
     }
 
-    public static ReleaseActor Actor(ClaimsPrincipal user)
+    public static ReleaseActor Actor(ClaimsPrincipal user, string policy)
     {
         if (user.Identity?.IsAuthenticated != true)
             throw new UnauthorizedAccessException();
+        // The guided local demo simulates a handoff without accepting caller-supplied identities.
         if (user.Identity.AuthenticationType == DemoAuthentication.SchemeName)
-            return new ReleaseActor("demo:morgan", DemoData.Reviewer);
+            return policy == Import
+                ? new ReleaseActor("demo:alex", DemoData.Importer)
+                : new ReleaseActor("demo:morgan", DemoData.Reviewer);
 
         // Tenant and object ID are stable across portal and API registrations.
         var tenant = Guid.Parse(user.FindFirstValue("tid")!);

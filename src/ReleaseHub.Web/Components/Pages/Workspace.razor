@@ -34,14 +34,21 @@
 <main class="shell workspace">
     <div class="page-header">
         <div>
-            <h1>Assembly releases</h1>
-            <p>@(CanApprove ? "Review bill of materials changes before publishing them to the ERP."
-                : CanImport ? "Prepare a release and share its link with an approver." : "View assembly changes and track delivery to the ERP.")</p>
+            <h1>@(ShowInbox ? "Release inbox" : "Assembly releases")</h1>
+            <p>@(ShowInbox ? "Find a revision, review its changes and track delivery to the ERP."
+                : Current is null ? "Prepare a bill of materials for independent review."
+                : "Review changes and follow this revision through publication.")</p>
         </div>
-        @if (Current is not null && CanImport)
-        {
-            <a class="button secondary" href="/">New import</a>
-        }
+        <nav class="workspace-nav" aria-label="Releases">
+            @if (!ShowInbox)
+            {
+                <a class="button secondary" href="@InboxUrl">Release inbox</a>
+            }
+            @if ((ShowInbox || Current is not null) && CanImport)
+            {
+                <a class="button primary" href="/?view=import">New import</a>
+            }
+        </nav>
     </div>
 
     @if (Error is not null)
@@ -58,20 +65,22 @@
         <div class="callout notice">@waiting</div>
     }
 
-    @if (Current is null && !CanImport)
+    @if (ShowInbox)
     {
-        <section class="panel import-panel">
-            <div class="panel-content access-message">
-                <h2>@(CanApprove ? "Review a release" : "View a release")</h2>
-                <p>Open a release link from an importer to see its changes and publish history.</p>
-            </div>
-        </section>
+        <ReleaseInbox @key="Navigation.Uri" Reviewer="Reviewer" DefaultToReady="@(View is null && CanApprove)" />
     }
     else if (Current is null)
     {
         <section class="panel import-panel" aria-labelledby="import-heading">
             <div class="panel-header">
-                <div><h2 id="import-heading">Import a bill of materials</h2><p>Upload a JSON file or use the fictional frame assembly.</p></div>
+                <div>
+                    <h2 id="import-heading">Import a bill of materials</h2>
+                    <p>Upload a JSON file or use the fictional frame assembly.</p>
+                    @if (Authentication.IsDemo)
+                    {
+                        <p>Import as @DemoData.Importer, then review as @DemoData.Reviewer.</p>
+                    }
+                </div>
                 <button class="button secondary" disabled="@Busy" @onclick="LoadSampleAsync">Load sample</button>
             </div>
             <div class="panel-content import-form">
@@ -96,7 +105,7 @@
                         <h2 id="review-heading">@Current.AssemblyId</h2>
                         <p>Revision @Current.Revision · Compared with ERP version @Current.Plan.ExpectedVersion</p>
                     </div>
-                    <span class="status @StatusCss(Current.Status)" role="status">@StatusText(Current.Status)</span>
+                    <span class="status @ReleaseStatus.Css(Current.Status)" role="status">@ReleaseStatus.Text(Current.Status)</span>
                 </div>
                 <div class="table-wrap">
                     <table>
@@ -124,14 +133,18 @@
                     </table>
                 </div>
                 <div class="panel-footer">
-                    @if (Current.ApprovedAt is null && CanApprove)
+                    @if (Current.ApprovedAt is null && Reviewer is not null && Current.ApprovalRestriction(Reviewer) is { } reason)
+                    {
+                        <span>@reason</span>
+                    }
+                    else if (Current.ApprovedAt is null && CanApprove)
                     {
                         <span>Reviewing as @DisplayName</span>
                         <button class="button primary" disabled="@Busy" @onclick="ApproveAsync">Approve and publish</button>
                     }
                     else if (Current.ApprovedAt is null)
                     {
-                        <span>@(CanImport ? "Send this page’s URL to an approver for review." : "Awaiting approval")</span>
+                        <span>@(CanImport ? "Sent to the approval inbox." : "Awaiting approval")</span>
                     }
                     else
                     {
@@ -144,33 +157,10 @@
                 </div>
             </section>
 
-            <section class="panel history" aria-labelledby="history-heading">
-                <div class="panel-header">
-                    <div><h2 id="history-heading">Publish history</h2><p>Delivery attempts and acknowledgements.</p></div>
-                </div>
-                <div class="panel-content" aria-live="polite">
-                    @if (Current.Attempts.Count == 0)
-                    {
-                        <p class="empty">@(Current.ApprovedAt is null ? "Delivery starts after approval." : "Waiting for the publishing worker.")</p>
-                    }
-                    else
-                    {
-                        <ol class="attempts">
-                            @foreach (var attempt in Current.Attempts)
-                            {
-                                <li @key="attempt.Number">
-                                    <span class="attempt-number">@attempt.Number</span>
-                                    <div>
-                                        <strong>@attempt.Outcome</strong>
-                                        @if (attempt.Detail is not null) { <p>@attempt.Detail</p> }
-                                        <time datetime="@attempt.StartedAt.ToString("O")">@attempt.StartedAt.ToString("HH:mm:ss") UTC</time>
-                                    </div>
-                                </li>
-                            }
-                        </ol>
-                    }
-                </div>
-            </section>
+            <div class="side-panels">
+                <AuditTrail Release="Current" />
+                <PublishHistory Release="Current" />
+            </div>
         </div>
     }
 </main>
@@ -182,6 +172,9 @@
     [SupplyParameterFromQuery(Name = "release")]
     public Guid? ReleaseId { get; set; }
 
+    [SupplyParameterFromQuery(Name = "view")]
+    public string? View { get; set; }
+
     private const int MaxBomBytes = 64 * 1024;
     private readonly CancellationTokenSource stopping = new();
     private Task? poll;
@@ -191,7 +184,11 @@
     private bool Busy { get; set; }
     private ReleaseDetails? Current { get; set; }
     private bool CanImport { get; set; }
-    private bool CanApprove { get; set; }
+    private ReleaseActor? Reviewer { get; set; }
+    private bool CanApprove => Reviewer is not null;
+    private bool ShowInbox => Current is null &&
+        (!CanImport || View == "inbox" || (CanApprove && !Authentication.IsDemo && View != "import"));
+    private string InboxUrl => CanApprove ? "/?view=inbox&status=Ready" : "/?view=inbox";
     private string? DisplayName { get; set; }
 
     // Blazor event handlers run on the circuit and do not pass through API authorization.
@@ -199,7 +196,7 @@
     {
         var user = (await Session).User;
         if ((await Authorization.AuthorizeAsync(user, policy)).Succeeded)
-            return ReleaseAccess.Actor(user);
+            return ReleaseAccess.Actor(user, policy);
         Error = "You no longer have access to this action. Sign in again to refresh your permissions.";
         return null;
     }
@@ -215,7 +212,8 @@
         DisplayName = actor.DisplayName;
         var user = (await Session).User;
         CanImport = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Import)).Succeeded;
-        CanApprove = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Approve)).Succeeded;
+        Reviewer = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Approve)).Succeeded
+            ? ReleaseAccess.Actor(user, ReleaseAccess.Approve) : null;
         if (ReleaseId is { } id && Current?.Id != id)
         {
             Current = await Releases.GetAsync(id, stopping.Token);
@@ -353,6 +351,7 @@
             Current = await Releases.ApproveAsync(Current.Id, actor, stopping.Token);
             if (Current is null) Error = "This release could not be found.";
         }
+        catch (ApprovalDeniedException error) { Error = error.Message; }
         finally { Busy = false; }
     }
 
@@ -371,7 +370,7 @@
                     // Another user may approve a shared link while this tab is open.
                     if (started.Status == "In review")
                     {
-                        if (Authentication.IsDemo || ++reviewTicks % 4 != 0)
+                        if (++reviewTicks % 4 != 0)
                             return;
                     }
                     else if (started.Status is not ("Pending" or "Publishing" or "NeedsReconciliation"))
@@ -401,16 +400,6 @@
 
     private static string FormatQuantity(decimal? quantity) =>
         quantity?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "—";
-
-    private static string StatusText(string status) => status switch
-    {
-        "Pending" => "Queued for publish",
-        "NeedsReconciliation" => "Needs reconciliation",
-        _ => status
-    };
-
-    private static string StatusCss(string status) =>
-        status == "NeedsReconciliation" ? "needs-reconciliation" : status.Replace(" ", "-").ToLowerInvariant();
 
     public async ValueTask DisposeAsync()
     {

@@ -54,6 +54,10 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         Assert.Equal("Published", published.Status);
         Assert.Equal(2, published.ErpVersion);
         Assert.Equal(new[] { "Retry scheduled", "Published" }, published.Attempts.Select(x => x.Outcome));
+        Assert.Equal(new[] { "Imported", "Approved", "Retry scheduled", "Published" }, published.Audit.Select(x => x.Action));
+        Assert.Equal(DemoData.Importer, published.Audit[0].Actor);
+        Assert.Equal(DemoData.Reviewer, published.Audit[1].Actor);
+        Assert.Equal("Publishing worker", published.Audit[3].Actor);
         Assert.Equal(firstReceipt, Assert.Single(await ReceiptsAsync(erpApi, ct)));
 
         var actual = await erpApi.GetFromJsonAsync<ErpAssembly>($"api/assemblies/{DemoData.AssemblyId}", ct);
@@ -183,6 +187,7 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         Assert.Equal("Published", published.Status);
         Assert.Equal(committed.Version, published.ErpVersion);
         Assert.Equal(new[] { "Lease expired", "Published" }, published.Attempts.Select(x => x.Outcome));
+        Assert.Equal(new[] { "Imported", "Approved", "Lease expired", "Published" }, published.Audit.Select(x => x.Action));
         Assert.Equal(committed, Assert.Single(await ReceiptsAsync(erpApi, ct)));
     }
 
@@ -230,6 +235,8 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         Assert.Equal("Published", published.Status);
         Assert.Equal(committed.Version, published.ErpVersion);
         Assert.NotNull(published.ReconciledAt);
+        Assert.Equal("Receipt recovered", published.Audit[^1].Action);
+        Assert.Equal(uncertain.Audit.Count + 1, published.Audit.Count);
         Assert.Equal(5, published.Attempts.Count);
         Assert.Equal(5, outages.PublishRequests);
         Assert.Equal(2, outages.ReceiptChecks);
@@ -281,6 +288,7 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         Assert.Equal("Failed", failed.Status);
         Assert.Contains("ERP revision changed", failed.Error);
         Assert.Equal("Failed", Assert.Single(failed.Attempts).Outcome);
+        Assert.Equal("Failed", failed.Audit[^1].Action);
         Assert.Equal(first.Id, Assert.Single(await ReceiptsAsync(erpApi, ct)).ReleaseId);
     }
 

@@ -3,6 +3,7 @@ namespace ReleaseHub;
 public static class DemoData
 {
     public const string AssemblyId = "FRAME-01";
+    public const string Importer = "Alex Demo";
     public const string Reviewer = "Morgan Demo";
     public const string ImportJson = """
         {

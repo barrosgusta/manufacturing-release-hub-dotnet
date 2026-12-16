@@ -58,7 +58,7 @@ internal sealed class TestIdentityProvider : IDisposable
 
     public string Token(string? role, string user = Engineer, string? scope = "access_as_user",
         string audience = Api, string tenant = Tenant, string issuer = Issuer, bool expired = false,
-        string? nonce = null)
+        string? nonce = null, string? additionalRole = null)
     {
         var now = DateTime.UtcNow;
         var claims = new Dictionary<string, object>
@@ -68,7 +68,7 @@ internal sealed class TestIdentityProvider : IDisposable
             ["tid"] = tenant,
             ["name"] = user == Reviewer ? "Test Reviewer" : "Test Engineer"
         };
-        if (role is not null) claims["roles"] = new[] { role };
+        if (role is not null) claims["roles"] = additionalRole is null ? new[] { role } : new[] { role, additionalRole };
         if (scope is not null) claims["scp"] = scope;
         if (nonce is not null) claims["nonce"] = nonce;
         return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
