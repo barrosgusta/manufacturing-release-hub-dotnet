@@ -53,15 +53,16 @@ A definitive ERP version conflict ends the job and calls for a new preview and a
 
 ### Identity and permissions
 
-Both launchers default to a loopback-only Development demo. The server simulates two people in one browser. Alex Demo imports the revision and Morgan Demo reviews it. This lets one person explore the handoff without signing in. Starting the web app directly requires an explicit authentication mode. Missing or invalid Entra settings stop startup.
+Both launchers default to a loopback-only Development demo. The server simulates a handoff in one browser. Alex Demo imports the revision, Morgan Demo reviews it and Riley Demo handles recovery. Starting the web app directly requires an explicit authentication mode. Missing or invalid Entra settings stop startup.
 
 In [Entra mode](docs/entra-id.md), the Blazor portal uses OpenID Connect and a secure session cookie. The API accepts delegated access tokens for its own audience. Both enforce the same role policies on the server.
 
-| App role | Read a release | Import a BOM | Approve and publish |
-| --- | :---: | :---: | :---: |
-| `Release.Viewer` | Yes | No | No |
-| `Release.Importer` | Yes | Yes | No |
-| `Release.Approver` | Yes | No | Yes |
+| App role | Read releases and operations | Import a BOM | Approve and publish | Request recovery |
+| --- | :---: | :---: | :---: | :---: |
+| `Release.Viewer` | Yes | No | No | No |
+| `Release.Importer` | Yes | Yes | No | No |
+| `Release.Approver` | Yes | No | Yes | No |
+| `Release.Operator` | Yes | No | No | Yes |
 
 **Two-person approval** applies even when an Entra user holds both write roles. The service compares tenant and object IDs under a row lock. PostgreSQL also checks that new approvals have distinct identities. Repeated approval by an eligible reviewer preserves the first approver and the original job. An older pending revision with no recorded importer needs a fresh import.
 
@@ -75,9 +76,41 @@ The API exposes the same list at `GET /api/releases?q=frame&status=Ready&page=1`
 
 Each business event commits with its corresponding state change. A PostgreSQL trigger blocks updates, deletes and truncation of the audit table. The application returns actor display names and keeps identity keys in the database. The migration preserves historical approvals and starts recording events from installation onward.
 
+### Recover a delivery
+
+Open **Operations** to see unconfirmed, failed, in-progress and published releases. **Needs attention** combines failures and missing receipts. The dashboard refreshes every five seconds, pausing while you enter a reason. Use the assembly link to inspect its audit trail.
+
+| Situation | Safe next step |
+| --- | --- |
+| Five attempts ended in rate limiting with no uncertain writes | After the ERP's wait expires, **Retry delivery** queues a single attempt using the original release ID and approved plan. |
+| The ERP may have committed | **Check receipt** brings forward the next automatic lookup. The worker only reads the receipt. A missing or mismatched receipt leaves the release unconfirmed. |
+| Stale ERP version, permanent rejection or failure predating recovery tracking | Review the failure and import a fresh revision for independent approval. Manual delivery is unavailable. |
+
+To try both recovery actions, use a fresh local demo with the mock ERP's optional failure simulation.
+
+```bash
+Erp__RecoveryDemo=true ./scripts/dev.sh
+# Or with the Aspire dashboard
+Erp__RecoveryDemo=true ./scripts/aspire.sh
+```
+
+1. Load the sample, preview it and approve it. Select **Operations** and **In progress**. The mock ERP rejects its first five writes with HTTP 429 before committing anything. Allow about 35 seconds for backoff.
+2. Under **Needs attention**, select **Retry delivery**, enter a short reason and confirm. This attempt commits ERP version 2 but loses the acknowledgement. The first receipt lookup also misses.
+3. Select **Check receipt** and confirm a reason. If you wait 30 seconds the automatic check can finish first. Open **Published** and follow the assembly link. The audit trail shows both requests when completed manually, and the mock ERP still has one receipt.
+
+The API lists ten jobs per page at `GET /api/operations?filter=attention&page=1`. The other filters are `reconciliation`, `failed`, `active` and `published`. For eligible rows, an operator can send `POST /api/operations/{releaseId}/recovery` using the current `availableAction` and `recoveryVersion` as `action` and `version`. For example, a first retry might use this body.
+
+```json
+{ "action": "RetryDelivery", "version": 0, "reason": "ERP capacity restored" }
+```
+
+Use `CheckReceipt` for a lookup. Reasons are required, limited to 240 characters and visible in the audit trail. Leave out credentials and personal information. HTTP 202 means the request was queued. The worker performs the actual operation. The server locks the job, checks its version, lease, state and timing, then records the authenticated operator and reason in the same transaction. A stale or unavailable action returns HTTP 409. Refresh the dashboard before deciding what to do next.
+
 ### Observability and health
 
 The portal persists the W3C trace parent with the publish job at approval. A replacement worker can resume that trace after a restart. Jobs created without tracing still run. OpenTelemetry exports traces, structured logs and metrics when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured. Release IDs are kept out of metric labels. Counters describe activity during a process lifetime. The ERP receipt is the durable record.
+
+The `publish.recovery.request` span and `releasehub.publish.recoveries` counter track accepted operator requests. The [operations tests](tests/ReleaseHub.IntegrationTests/OperationsTests.cs) verify backoff, competing requests, lease protection and receipt recovery without another ERP write.
 
 `/alive` checks the HTTP process. `/health` checks each service's own PostgreSQL connection. The Aspire worker also reports unhealthy after 30 seconds without a successful queue poll. Under `dev.sh` the worker runs without an HTTP listener.
 

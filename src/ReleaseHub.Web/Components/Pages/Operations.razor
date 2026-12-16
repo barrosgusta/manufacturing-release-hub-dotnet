@@ -1,0 +1,16 @@
+@page "/operations"
+@attribute [Authorize(Policy = ReleaseAccess.Read)]
+@rendermode InteractiveServer
+@inject NavigationManager Navigation
+
+<PageTitle>Operations · Manufacturing Release Hub</PageTitle>
+<PortalHeader InOperations="true" />
+
+<main class="shell workspace">
+    <PublishingQueue @key="Navigation.Uri" Filter="@Filter" Page="@Page" />
+</main>
+
+@code {
+    [SupplyParameterFromQuery(Name = "filter")] public string? Filter { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] public string? Page { get; set; }
+}

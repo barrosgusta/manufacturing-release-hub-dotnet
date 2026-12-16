@@ -18,6 +18,8 @@ public static class ReleaseTelemetry
         description: "Delivery results recorded by the worker, grouped by outcome.");
     internal static readonly Counter<long> ReceiptChecks = Meter.CreateCounter<long>("releasehub.publish.receipt_checks",
         description: "Read-only reconciliation checks, grouped by outcome.");
+    internal static readonly Counter<long> Recoveries = Meter.CreateCounter<long>("releasehub.publish.recoveries",
+        description: "Operator requests accepted by the publishing queue, grouped by action.");
     public static readonly Counter<long> ErpCommits = Meter.CreateCounter<long>("releasehub.erp.commits",
         description: "New assembly versions committed with a receipt.");
     public static readonly Counter<long> ErpReplays = Meter.CreateCounter<long>("releasehub.erp.replays",

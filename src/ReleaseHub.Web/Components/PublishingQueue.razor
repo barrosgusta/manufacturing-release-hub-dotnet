@@ -1,0 +1,125 @@
+@implements IAsyncDisposable
+@inject PublishOperations Operations
+@inject IAuthorizationService Authorization
+@inject ILogger<PublishingQueue> Logger
+
+<div class="page-header">
+    <div>
+        <h1>Publishing operations</h1>
+        <p>Track approved revisions from the queue to the ERP receipt.</p>
+    </div>
+    <div class="ops-update">
+        @if (Snapshot is not null)
+        {
+            <span>Updated @Snapshot.AsOf.ToString("HH:mm:ss") UTC</span>
+        }
+        <button class="button secondary" disabled="@(Busy || Selected is not null)" @onclick="RefreshAsync">Refresh</button>
+    </div>
+</div>
+
+@if (Error is not null)
+{
+    <div class="callout error" role="alert">@Error <a href="/operations">Return to operations</a></div>
+}
+@if (Notice is not null)
+{
+    <div class="callout notice" role="status">@Notice</div>
+}
+@if (Snapshot is { } data)
+{
+    <nav class="queue-counts" aria-label="Publishing queues">
+        @foreach (var metric in Metrics(data))
+        {
+            <a class="panel @metric.Key" href="/operations?filter=@metric.Key"
+               aria-current="@(data.Filter == metric.Key ? "page" : null)">
+                <span>@metric.Label</span><strong>@metric.Count</strong>
+            </a>
+        }
+    </nav>
+    <section class="panel queue" aria-labelledby="queue-heading">
+        <div class="panel-header">
+            <div>
+                <h2 id="queue-heading">@QueueHeading(data.Filter) · @data.Total</h2>
+                <p>@(Operator is null ? "Read-only access. Operators can request recovery."
+                    : $"Recovery requests are recorded as {Operator.DisplayName}.")</p>
+            </div>
+            @if (data.Filter != "attention")
+            {
+                <a class="button secondary" href="/operations">Needs attention</a>
+            }
+        </div>
+        @if (data.Items.Count == 0)
+        {
+            <div class="panel-content empty-inbox">
+                @if (data.Total > 0 || data.Page > 1)
+                {
+                    <p>No more releases on this page. <a href="@PageUrl(1)">Go to the first page</a></p>
+                }
+                else if (data.Filter == "attention")
+                {
+                    <h2>No releases need attention</h2>
+                    <p>Failed deliveries and unconfirmed ERP receipts will appear here.</p>
+                }
+                else
+                {
+                    <p>No releases in this queue.</p>
+                }
+            </div>
+        }
+        @foreach (var row in data.Items)
+        {
+            <article class="queue-item" @key="row.ReleaseId">
+                <div class="queue-row">
+                    <div class="queue-assembly">
+                        <a href="/?release=@row.ReleaseId">@row.AssemblyId · @row.Revision</a>
+                        <small>Approved @row.ApprovedAt.ToString("dd MMM · HH:mm") UTC</small>
+                        <small>@row.Attempts @(row.Attempts == 1 ? "attempt" : "attempts") · @row.ReleaseId.ToString("N")[..8]</small>
+                    </div>
+                    <div class="queue-outcome">
+                        <span class="status @ReleaseStatus.Css(row.Status)">@ReleaseStatus.Text(row.Status)</span>
+                        @if (row.Error is not null) { <p>@row.Error</p> }
+                        <small>@NextStep(row)</small>
+                    </div>
+                    @if (Operator is not null && row.AvailableAction is not null)
+                    {
+                        <button class="button secondary" disabled="@(Busy || Selected is not null)"
+                                @onclick="() => Begin(row)">@ActionLabel(row)</button>
+                    }
+                    else
+                    {
+                        <a class="button secondary" href="/?release=@row.ReleaseId">View release</a>
+                    }
+                </div>
+                @if (Selected?.ReleaseId == row.ReleaseId)
+                {
+                    <form class="recovery" @onsubmit="SubmitAsync" @onsubmit:preventDefault>
+                        <h3>@ActionLabel(row) · @row.AssemblyId · @row.Revision</h3>
+                        <p>@(row.AvailableAction == RecoveryRequest.CheckReceipt
+                            ? "The worker will look up the receipt by release ID. The ERP will receive no new publish request."
+                            : "The worker will retry the approved revision once using its original release ID.")</p>
+                        <label for="reason">Reason for recovery</label>
+                        <input id="reason" required maxlength="@RecoveryRequest.MaxReasonLength"
+                               @bind="Reason" @bind:event="oninput" disabled="@Busy" aria-describedby="reason-hint" />
+                        <small id="reason-hint">Visible in the audit trail. Leave out secrets and personal information.</small>
+                        <div class="workspace-nav">
+                            <button class="button primary" type="submit" disabled="@(Busy || string.IsNullOrWhiteSpace(Reason))">
+                                @(row.AvailableAction == RecoveryRequest.CheckReceipt ? "Confirm receipt check" : "Confirm retry")
+                            </button>
+                            <button class="button secondary" type="button" disabled="@Busy" @onclick="Cancel">Cancel</button>
+                        </div>
+                    </form>
+                }
+            </article>
+        }
+        @if (data.PageCount > 1)
+        {
+            <div class="panel-footer">
+                <span>Page @data.Page of @data.PageCount</span>
+                <nav class="workspace-nav" aria-label="Operations pages">
+                    @if (data.Page > 1) { <a class="button secondary" href="@PageUrl(data.Page - 1)">Previous</a> }
+                    @if (data.Page < data.PageCount) { <a class="button secondary" href="@PageUrl(data.Page + 1)">Next</a> }
+                </nav>
+            </div>
+        }
+    </section>
+}

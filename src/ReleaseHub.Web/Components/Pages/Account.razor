@@ -15,7 +15,7 @@
             @if (Status == "access-denied")
             {
                 <h1>Access required</h1>
-                <p>Ask your administrator for a viewer, importer or approver role.</p>
+                <p>Ask your administrator for a viewer, importer, approver or operator role.</p>
                 @if (!Authentication.IsDemo)
                 {
                     <form method="post" action="/auth/logout">

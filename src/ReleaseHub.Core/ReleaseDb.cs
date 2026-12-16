@@ -72,6 +72,8 @@ public sealed class PublishJob
     public Guid? LeaseToken { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }
     public int AttemptCount { get; set; }
+    public DateTimeOffset? RetryAvailableAt { get; set; }
+    public int RecoveryVersion { get; set; }
     public bool HasUnconfirmedDelivery { get; set; }
     public int? ErpVersion { get; set; }
     public DateTimeOffset? ReconciledAt { get; set; }

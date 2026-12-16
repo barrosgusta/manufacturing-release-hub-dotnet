@@ -11,25 +11,7 @@
 
 <PageTitle>Manufacturing Release Hub</PageTitle>
 
-<header class="topbar">
-    <div class="shell bar-content">
-        <div class="brand"><span class="brand-mark" aria-hidden="true">MR</span> Manufacturing Release Hub</div>
-        @if (Authentication.IsDemo)
-        {
-            <span class="environment"><span aria-hidden="true"></span> Local demo</span>
-        }
-        else
-        {
-            <div class="account">
-                <span>@DisplayName</span>
-                <form method="post" action="/auth/logout">
-                    <AntiforgeryToken />
-                    <button type="submit" class="button secondary">Sign out</button>
-                </form>
-            </div>
-        }
-    </div>
-</header>
+<PortalHeader />
 
 <main class="shell workspace">
     <div class="page-header">
@@ -65,7 +47,11 @@
         <div class="callout notice">@waiting</div>
     }
 
-    @if (ShowInbox)
+    @if (ReleaseId is not null && Current is null && Error is null)
+    {
+        <p role="status">Loading release…</p>
+    }
+    else if (ShowInbox)
     {
         <ReleaseInbox @key="Navigation.Uri" Reviewer="Reviewer" DefaultToReady="@(View is null && CanApprove)" />
     }
@@ -203,6 +189,10 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        // A route change can clear the release query before Blazor disposes this page.
+        // Keep the current detail mounted until the destination takes over.
+        if (new Uri(Navigation.Uri).AbsolutePath != "/")
+            return;
         var actor = await RequireAsync(ReleaseAccess.Read);
         if (actor is null)
         {

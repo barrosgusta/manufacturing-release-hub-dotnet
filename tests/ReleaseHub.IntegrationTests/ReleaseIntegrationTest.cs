@@ -42,7 +42,7 @@ public abstract class ReleaseIntegrationTest : IAsyncLifetime
         erpConnection = ForDatabase(erpName);
     }
 
-    protected WebApplicationFactory<MockErpEntryPoint> CreateErpApp(bool failFirstAck) =>
+    protected WebApplicationFactory<MockErpEntryPoint> CreateErpApp(bool failFirstAck, bool recoveryDemo = false) =>
         new WebApplicationFactory<MockErpEntryPoint>().WithWebHostBuilder(builder =>
         {
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
@@ -50,6 +50,7 @@ public abstract class ReleaseIntegrationTest : IAsyncLifetime
                 {
                     ["ConnectionStrings:erpdb"] = erpConnection,
                     ["Erp:FailFirstAck"] = failFirstAck.ToString(),
+                    ["Erp:RecoveryDemo"] = recoveryDemo.ToString(),
                     ["Logging:LogLevel:Default"] = "Warning"
                 }));
         });
@@ -80,6 +81,13 @@ public abstract class ReleaseIntegrationTest : IAsyncLifetime
     protected static PublishDispatcher CreateDispatcher(HttpClient erpApi, WebApplicationFactory<WebEntryPoint> app, TimeProvider clock) =>
         new(app.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>(), new ErpClient(erpApi), clock,
             app.Services.GetRequiredService<ILogger<PublishDispatcher>>());
+
+    protected sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan duration) => now += duration;
+    }
 
     protected static async Task<ReleaseDetails> ImportAsync(HttpClient client, BomImport input, CancellationToken ct)
     {

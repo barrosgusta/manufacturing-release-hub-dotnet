@@ -1,0 +1,29 @@
+@inject ReleaseAuthentication Authentication
+
+<header class="topbar">
+    <div class="shell bar-content" data-enhance-nav="false">
+        <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">MR</span> Manufacturing Release Hub</a>
+        <nav class="portal-nav" aria-label="Workspace">
+            <a href="/" aria-current="@(!InOperations ? "page" : null)">Releases</a>
+            <a href="/operations" aria-current="@(InOperations ? "page" : null)">Operations</a>
+        </nav>
+        @if (Authentication.IsDemo)
+        {
+            <span class="environment"><span aria-hidden="true"></span> Local demo</span>
+        }
+        else
+        {
+            <div class="account">
+                <AuthorizeView><span>@(context.User.Identity?.Name ?? "Entra user")</span></AuthorizeView>
+                <form method="post" action="/auth/logout">
+                    <AntiforgeryToken />
+                    <button type="submit" class="button secondary">Sign out</button>
+                </form>
+            </div>
+        }
+    </div>
+</header>
+
+@code {
+    [Parameter] public bool InOperations { get; set; }
+}

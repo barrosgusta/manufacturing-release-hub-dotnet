@@ -26,6 +26,7 @@ internal sealed class DemoAuthentication(IOptionsMonitor<AuthenticationSchemeOpt
         var identity = new ClaimsIdentity([
             new Claim(ClaimTypes.Name, DemoData.Reviewer),
             new Claim(ClaimTypes.Role, ReleaseAccess.Importer),
+            new Claim(ClaimTypes.Role, ReleaseAccess.Operator),
             new Claim(ClaimTypes.Role, ReleaseAccess.Approver)
         ], SchemeName);
         return Task.FromResult(AuthenticateResult.Success(

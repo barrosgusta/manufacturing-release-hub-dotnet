@@ -11,6 +11,7 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
     private static readonly ReleaseActor Worker = new("system:publisher", "Publishing worker");
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReceiptCheckInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ManualRetryDelay = TimeSpan.FromSeconds(30);
 
     public async Task<bool> DispatchNextAsync(CancellationToken ct = default)
     {
@@ -129,6 +130,9 @@ public sealed class PublishDispatcher(IDbContextFactory<ReleaseDb> database, Erp
         else
         {
             job.State = PublishState.Failed;
+            // Only a known, retryable rejection can be handed back to an operator.
+            // A lost acknowledgement always goes through receipt reconciliation above.
+            job.RetryAvailableAt = result.CanRetry ? now + (result.RetryAfter ?? ManualRetryDelay) : null;
             attempt.Outcome = "Failed";
         }
 

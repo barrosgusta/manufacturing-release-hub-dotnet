@@ -230,7 +230,7 @@ public sealed class AccessTests : ReleaseIntegrationTest
         var release = await ImportAsync(api, BomPlanner.Read(DemoData.ImportJson), ct);
         var path = $"/?release={release.Id}";
 
-        foreach (var role in new[] { ReleaseAccess.Viewer, ReleaseAccess.Importer, ReleaseAccess.Approver })
+        foreach (var role in new[] { ReleaseAccess.Viewer, ReleaseAccess.Importer, ReleaseAccess.Approver, ReleaseAccess.Operator })
         {
             using var browser = Client(web);
             using var challenge = await browser.GetAsync(path, ct);
@@ -262,6 +262,65 @@ public sealed class AccessTests : ReleaseIntegrationTest
             using var after = await browser.GetAsync(path, ct);
             Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
         }
+    }
+
+    [Fact]
+    public async Task OnlyAnOperatorCanRequestRecoveryAndTheServerRecordsTheirIdentity()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var client = Client(web);
+        void As(string role, string user, string? scope = "access_as_user") =>
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                provider.Token(role, user, scope));
+        As(ReleaseAccess.Importer, Engineer);
+        var input = BomPlanner.Read(DemoData.ImportJson);
+        var release = await ImportAsync(client, input, ct);
+        As(ReleaseAccess.Approver, Reviewer);
+        var approvalUrl = $"/api/releases/{release.Id}/approval";
+        using var approved = await client.PostAsync(approvalUrl, null, ct);
+        Assert.Equal(HttpStatusCode.Accepted, approved.StatusCode);
+        var factory = web.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await db.PublishJobs.ExecuteUpdateAsync(update => update
+            .SetProperty(job => job.State, PublishState.NeedsReconciliation)
+            .SetProperty(job => job.HasUnconfirmedDelivery, true)
+            .SetProperty(job => job.NextAttemptAt, DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        var url = $"/api/operations/{release.Id}/recovery";
+        var request = new { action = "CheckReceipt", version = 0, reason = "Check after outage", actor = "Forged" };
+        foreach (var role in new[] { ReleaseAccess.Viewer, ReleaseAccess.Importer, ReleaseAccess.Approver, ReleaseAccess.Operator })
+        {
+            using var browser = Client(web);
+            using var challenge = await browser.GetAsync("/operations", ct);
+            using var callback = await browser.PostAsync("/signin-oidc", provider.Callback(challenge.Headers.Location!, role), ct);
+            var page = await browser.GetStringAsync("/operations", ct);
+            Assert.Contains("FRAME-01", page);
+            Assert.Equal(role == ReleaseAccess.Operator, page.Contains("Check receipt", StringComparison.Ordinal));
+            using var fromCookie = await browser.PostAsJsonAsync(url, request, ct);
+            Assert.Equal(HttpStatusCode.Unauthorized, fromCookie.StatusCode);
+            if (role == ReleaseAccess.Operator) continue;
+            As(role, Engineer);
+            Assert.Contains("FRAME-01", await client.GetStringAsync("/api/operations", ct));
+            using var denied = await client.PostAsJsonAsync(url, request, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+        var subject = Guid.NewGuid().ToString();
+        As(ReleaseAccess.Operator, subject, scope: null);
+        using var noScope = await client.PostAsJsonAsync(url, request, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, noScope.StatusCode);
+        As(ReleaseAccess.Operator, subject);
+        using var cannotApprove = await client.PostAsync(approvalUrl, null, ct);
+        using var cannotImport = await client.PostAsJsonAsync("/api/releases", input, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, cannotApprove.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, cannotImport.StatusCode);
+        using var queued = await client.PostAsJsonAsync(url, request, ct);
+        Assert.Equal(HttpStatusCode.Accepted, queued.StatusCode);
+        var entry = await db.ReleaseEvents.SingleAsync(e => e.Action == "Receipt check requested", ct);
+        Assert.Equal($"{Tenant}/{subject}", entry.ActorSubject);
+        Assert.Equal("Test Engineer", entry.ActorName);
+        Assert.Equal(request.reason, entry.Detail);
     }
 
     [Fact]

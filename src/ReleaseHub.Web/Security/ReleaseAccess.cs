@@ -9,17 +9,20 @@ public static class ReleaseAccess
     public const string Viewer = "Release.Viewer";
     public const string Importer = "Release.Importer";
     public const string Approver = "Release.Approver";
+    public const string Operator = "Release.Operator";
     public const string Read = "ReadRelease";
     public const string Import = "ImportRelease";
     public const string Approve = "ApproveRelease";
+    public const string Recover = "RecoverPublication";
     public const string Api = "ReleaseApi";
     public const string Scope = "access_as_user";
 
     internal static void AddPolicies(AuthorizationOptions options, bool demo)
     {
-        options.AddPolicy(Read, policy => policy.RequireAuthenticatedUser().RequireRole(Viewer, Importer, Approver));
+        options.AddPolicy(Read, policy => policy.RequireAuthenticatedUser().RequireRole(Viewer, Importer, Approver, Operator));
         options.AddPolicy(Import, policy => policy.RequireAuthenticatedUser().RequireRole(Importer));
         options.AddPolicy(Approve, policy => policy.RequireAuthenticatedUser().RequireRole(Approver));
+        options.AddPolicy(Recover, policy => policy.RequireAuthenticatedUser().RequireRole(Operator));
         options.AddPolicy(Api, policy =>
         {
             // The browser session is never a credential for Entra API requests.
@@ -37,9 +40,12 @@ public static class ReleaseAccess
             throw new UnauthorizedAccessException();
         // The guided local demo simulates a handoff without accepting caller-supplied identities.
         if (user.Identity.AuthenticationType == DemoAuthentication.SchemeName)
-            return policy == Import
-                ? new ReleaseActor("demo:alex", DemoData.Importer)
-                : new ReleaseActor("demo:morgan", DemoData.Reviewer);
+            return policy switch
+            {
+                Import => new ReleaseActor("demo:alex", DemoData.Importer),
+                Recover => new ReleaseActor("demo:riley", DemoData.Operator),
+                _ => new ReleaseActor("demo:morgan", DemoData.Reviewer)
+            };
 
         // Tenant and object ID are stable across portal and API registrations.
         var tenant = Guid.Parse(user.FindFirstValue("tid")!);

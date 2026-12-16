@@ -13,6 +13,12 @@ builder.Services.AddDbContext<ErpDb>((services, options) =>
 });
 var app = builder.Build();
 
+// Opt-in local rehearsal. The first five writes are refused before the transaction.
+// The existing post-commit 503 then exercises the worker's receipt-only path.
+var recoveryDemo = app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Erp:RecoveryDemo");
+var refusalsLeft = 5;
+var receiptDelay = 1;
+
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ErpDb>();
@@ -36,12 +42,19 @@ app.MapGet("/api/assemblies/{id}/receipts/{releaseId:guid}", async (
 {
     var receipt = await db.Receipts.AsNoTracking().Where(x => x.AssemblyId == id && x.ReleaseId == releaseId)
         .Select(x => new ErpReceipt(x.ReleaseId, x.Revision, x.Version)).SingleOrDefaultAsync(ct);
+    if (recoveryDemo && receipt is not null && Interlocked.Exchange(ref receiptDelay, 0) == 1)
+        return Results.NotFound();
     return receipt is null ? Results.NotFound() : Results.Ok(receipt);
 });
 
 app.MapPost("/api/assemblies/{id}/publishes", async (
-    string id, ErpPublishRequest request, ErpDb db, IConfiguration configuration, CancellationToken ct) =>
+    string id, ErpPublishRequest request, ErpDb db, IConfiguration configuration, HttpResponse response, CancellationToken ct) =>
 {
+    if (recoveryDemo && Interlocked.Decrement(ref refusalsLeft) >= 0)
+    {
+        response.Headers.RetryAfter = "2";
+        return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+    }
     using var activity = ReleaseTelemetry.Activities.StartActivity("erp.publish");
     activity?.SetTag("release.id", request.ReleaseId.ToString());
 

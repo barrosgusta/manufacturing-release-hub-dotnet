@@ -1,6 +1,6 @@
 # Microsoft Entra ID for local development
 
-Use a test tenant with fictional users and sample assemblies. For the account-free demo, run `./scripts/dev.sh` or `./scripts/aspire.sh` without setting any credentials. The default local identity has both write roles. The demo handler checks the connection and host for loopback and only runs in Development. Keep the launchers, mock ERP and dashboard on your own machine. Do not expose them through a tunnel or reverse proxy.
+Use a test tenant with fictional users and sample assemblies. For the account-free demo, run `./scripts/dev.sh` or `./scripts/aspire.sh` without setting any credentials. The local demo simulates import, approval and recovery in one session. The demo handler checks the connection and host for loopback and only runs in Development. Keep the launchers, mock ERP and dashboard on your own machine. Do not expose them through a tunnel or reverse proxy.
 
 ## Register the portal and API
 
@@ -27,6 +27,9 @@ Under **App roles** on each registration, [create enabled roles for Users/Groups
 | `Release.Viewer` | Open an existing release and follow publish attempts |
 | `Release.Importer` | Read releases, load the example BOM and import a revision |
 | `Release.Approver` | Read releases and approve a revision for publication |
+| `Release.Operator` | Read releases, request a permitted delivery retry or bring forward a receipt check |
+
+All four roles can inspect **Operations**. Only `Release.Operator` can request recovery. Assign it on both registrations for a test user who needs portal and API access. To verify the boundary, start with `Authentication__Mode=Entra Erp__RecoveryDemo=true ./scripts/dev.sh` and follow the [recovery walkthrough](../README.md#recover-a-delivery). Confirm a viewer has no recovery controls and receives HTTP 403 for the recovery endpoint. The operator role alone grants no import or approval permissions.
 
 An account without a recognized role has no workspace access. Use separate importer and approver accounts. A user with both roles can import revisions and approve other people's work. The server rejects self-approval even if the user changes roles after import. Sign out and back in to refresh assignments. Portal sessions expire after one hour.
 

@@ -5,6 +5,7 @@ public static class DemoData
     public const string AssemblyId = "FRAME-01";
     public const string Importer = "Alex Demo";
     public const string Reviewer = "Morgan Demo";
+    public const string Operator = "Riley Demo";
     public const string ImportJson = """
         {
           "assemblyId": "FRAME-01",

@@ -24,6 +24,7 @@ builder.Services.AddHttpClient<ErpClient>((services, client) =>
 });
 builder.Services.AddScoped<ReleaseService>();
 builder.Services.AddScoped<ReleaseDirectory>();
+builder.Services.AddScoped<PublishOperations>();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
 var app = builder.Build();
@@ -40,6 +41,35 @@ app.UseAntiforgery();
 
 app.MapReleaseHubHealth();
 var api = app.MapGroup("/api").RequireAuthorization(ReleaseAccess.Api, ReleaseAccess.Read);
+api.MapGet("/operations", async (PublishOperations operations, CancellationToken ct, string? filter = null, int page = 1) =>
+{
+    try
+    {
+        return Results.Ok(await operations.ReadAsync(filter, page, ct));
+    }
+    catch (ReleaseRuleException error)
+    {
+        return Results.BadRequest(new { error = error.Message });
+    }
+});
+api.MapPost("/operations/{id:guid}/recovery", async (Guid id, RecoveryRequest request, ClaimsPrincipal user,
+    PublishOperations operations, CancellationToken ct) =>
+{
+    try
+    {
+        var result = await operations.RequestAsync(id, request, ReleaseAccess.Actor(user, ReleaseAccess.Recover), ct);
+        return result switch
+        {
+            RecoveryResult.Queued => Results.Accepted($"/api/releases/{id}"),
+            RecoveryResult.Missing => Results.NotFound(),
+            _ => Results.Conflict(new { error = "This action is no longer available. Refresh Operations." })
+        };
+    }
+    catch (ReleaseRuleException error)
+    {
+        return Results.BadRequest(new { error = error.Message });
+    }
+}).RequireAuthorization(ReleaseAccess.Recover);
 api.MapGet("/demo/bom", () => Results.Text(DemoData.ImportJson, "application/json"))
     .RequireAuthorization(ReleaseAccess.Import);
 api.MapPost("/releases", async (BomImport input, ClaimsPrincipal user, ReleaseService releases, CancellationToken ct) =>

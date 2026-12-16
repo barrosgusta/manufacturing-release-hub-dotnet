@@ -19,6 +19,7 @@ var mock = builder.AddDotnetProject("mock-erp", "../ReleaseHub.MockErp/ReleaseHu
     .WithReference(erp).WaitFor(erp)
     .WithEnvironment("DOTNET_ENVIRONMENT", "Development")
     .WithEnvironment("Erp__FailFirstAck", "true")
+    .WithEnvironment("Erp__RecoveryDemo", builder.Configuration["Erp:RecoveryDemo"] ?? "false")
     .WithHttpEndpoint()
     .WithHttpHealthCheck("/health");
 

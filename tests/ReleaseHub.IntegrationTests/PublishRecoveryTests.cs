@@ -289,6 +289,12 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         Assert.Contains("ERP revision changed", failed.Error);
         Assert.Equal("Failed", Assert.Single(failed.Attempts).Outcome);
         Assert.Equal("Failed", failed.Audit[^1].Action);
+        var dashboard = await webApi.GetFromJsonAsync<OperationsSnapshot>("/api/operations", ct);
+        Assert.Null(Assert.Single(dashboard!.Items).AvailableAction);
+        using var rejected = await webApi.PostAsJsonAsync($"/api/operations/{stale.Id}/recovery",
+            new RecoveryRequest(RecoveryRequest.RetryDelivery, 0, "Retry stale release"), ct);
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        Assert.False(await dispatcher.DispatchNextAsync(ct));
         Assert.Equal(first.Id, Assert.Single(await ReceiptsAsync(erpApi, ct)).ReleaseId);
     }
 
@@ -326,14 +332,5 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
             await worker.CancelAsync();
             throw new OperationCanceledException(worker.Token);
         }
-    }
-
-    private sealed class TestClock : TimeProvider
-    {
-        private DateTimeOffset now = DateTimeOffset.UtcNow;
-
-        public override DateTimeOffset GetUtcNow() => now;
-
-        public void Advance(TimeSpan duration) => now += duration;
     }
 }
