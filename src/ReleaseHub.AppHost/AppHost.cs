@@ -22,12 +22,30 @@ var mock = builder.AddDotnetProject("mock-erp", "../ReleaseHub.MockErp/ReleaseHu
     .WithHttpEndpoint()
     .WithHttpHealthCheck("/health");
 
+var authMode = builder.Configuration["Authentication:Mode"] ?? "Demo";
 var portal = builder.AddDotnetProject("portal", "../ReleaseHub.Web/ReleaseHub.Web.csproj")
     .WithReference(hub).WaitFor(hub)
     .WithEnvironment("DOTNET_ENVIRONMENT", "Development")
-    .WithEnvironment("Erp__Url", mock.GetEndpoint("http")).WaitFor(mock)
-    .WithHttpEndpoint()
-    .WithHttpHealthCheck("/health");
+    .WithEnvironment("Authentication__Mode", authMode)
+    .WithEnvironment("Erp__Url", mock.GetEndpoint("http")).WaitFor(mock);
+
+if (authMode == "Entra")
+{
+    // Keep the local readiness probe independent of browser certificate trust.
+    // In Entra mode the portal rejects HTTP everywhere except /health and /alive.
+    portal.WithHttpsEndpoint(port: 7188)
+        .WithHttpEndpoint(name: "readiness")
+        .WithHttpHealthCheck("/health", endpointName: "readiness")
+        .WithUrlForEndpoint("readiness", url =>
+        {
+            url.DisplayLocation = UrlDisplayLocation.DetailsOnly;
+            url.Url = url.Url.TrimEnd('/') + "/health";
+        });
+}
+else
+{
+    portal.WithHttpEndpoint().WithHttpHealthCheck("/health");
+}
 
 // The portal applies migrations before accepting requests.
 builder.AddDotnetProject("worker", "../ReleaseHub.Worker/ReleaseHub.Worker.csproj")

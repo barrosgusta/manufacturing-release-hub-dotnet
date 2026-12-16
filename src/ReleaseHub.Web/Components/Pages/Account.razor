@@ -1,0 +1,38 @@
+@page "/access-denied"
+@page "/sign-in-failed"
+@page "/signed-out"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@inject NavigationManager Navigation
+@inject ReleaseAuthentication Authentication
+
+<PageTitle>Account · Manufacturing Release Hub</PageTitle>
+
+<main class="shell workspace">
+    <section class="panel import-panel">
+        <div class="panel-content access-message">
+            <h2>Manufacturing Release Hub</h2>
+            @if (Status == "access-denied")
+            {
+                <h1>Access required</h1>
+                <p>Ask your administrator for a viewer, importer or approver role.</p>
+                @if (!Authentication.IsDemo)
+                {
+                    <form method="post" action="/auth/logout">
+                        <AntiforgeryToken />
+                        <button class="button secondary" type="submit">Sign out</button>
+                    </form>
+                }
+            }
+            else
+            {
+                <h1>@(Status == "signed-out" ? "You’re signed out" : "Sign-in failed")</h1>
+                <a class="button primary" href="/" data-enhance-nav="false">Return to the portal</a>
+            }
+        </div>
+    </section>
+</main>
+
+@code {
+    private string Status => new Uri(Navigation.Uri).AbsolutePath.Trim('/');
+}

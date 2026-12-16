@@ -5,12 +5,14 @@ using Microsoft.Extensions.Logging;
 
 namespace ReleaseHub;
 
+public sealed record ReleaseActor(string Subject, string DisplayName);
+
 public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpClient erp, TimeProvider clock,
     ILogger<ReleaseService> logger)
 {
     private static readonly JsonSerializerOptions JsonOptions = JsonSerializerOptions.Web;
 
-    public async Task<ReleaseDetails> ImportAsync(BomImport input, CancellationToken ct = default)
+    public async Task<ReleaseDetails> ImportAsync(BomImport input, ReleaseActor actor, CancellationToken ct = default)
     {
         using var activity = ReleaseTelemetry.Activities.StartActivity("release.import");
         BomPlanner.Validate(input);
@@ -21,6 +23,7 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         var release = new Release
         {
             Id = Guid.NewGuid(),
+            ImportedBySubject = actor.Subject,
             AssemblyId = input.AssemblyId,
             Revision = input.Revision,
             PlanJson = JsonSerializer.Serialize(plan, JsonOptions),
@@ -34,7 +37,7 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         return Details(release, null, []);
     }
 
-    public async Task<ReleaseDetails?> ApproveAsync(Guid id, string reviewer, CancellationToken ct = default)
+    public async Task<ReleaseDetails?> ApproveAsync(Guid id, ReleaseActor reviewer, CancellationToken ct = default)
     {
         using var activity = ReleaseTelemetry.Activities.StartActivity("release.approve", ActivityKind.Producer);
         activity?.SetTag("release.id", id.ToString());
@@ -50,7 +53,8 @@ public sealed class ReleaseService(IDbContextFactory<ReleaseDb> database, ErpCli
         {
             var now = clock.GetUtcNow();
             release.ApprovedAt = now;
-            release.ApprovedBy = reviewer;
+            release.ApprovedBy = reviewer.DisplayName;
+            release.ApprovedBySubject = reviewer.Subject;
             db.PublishJobs.Add(new PublishJob
             {
                 ReleaseId = id,

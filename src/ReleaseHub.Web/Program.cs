@@ -1,8 +1,11 @@
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using ReleaseHub;
 using ReleaseHub.Web.Components;
+using ReleaseHub.Web.Security;
 
 var builder = WebApplication.CreateBuilder(args);
+var authentication = ReleaseAuthentication.Configure(builder);
 builder.AddReleaseHubDefaults<ReleaseDb>(ReleaseTelemetry.Name);
 builder.Services.AddDbContextFactory<ReleaseDb>((services, options) =>
 {
@@ -22,8 +25,6 @@ builder.Services.AddScoped<ReleaseService>();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
 var app = builder.Build();
-if (!app.Environment.IsDevelopment())
-    throw new InvalidOperationException("The local demo uses a fixture reviewer. Start it in Development on loopback.");
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
@@ -31,16 +32,19 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync();
 }
 
+authentication.Use(app);
 app.UseStaticFiles();
 app.UseAntiforgery();
 
 app.MapReleaseHubHealth();
-app.MapGet("/api/demo/bom", () => Results.Text(DemoData.ImportJson, "application/json"));
-app.MapPost("/api/releases", async (BomImport input, ReleaseService releases, CancellationToken ct) =>
+var api = app.MapGroup("/api").RequireAuthorization(ReleaseAccess.Api, ReleaseAccess.Read);
+api.MapGet("/demo/bom", () => Results.Text(DemoData.ImportJson, "application/json"))
+    .RequireAuthorization(ReleaseAccess.Import);
+api.MapPost("/releases", async (BomImport input, ClaimsPrincipal user, ReleaseService releases, CancellationToken ct) =>
 {
     try
     {
-        var release = await releases.ImportAsync(input, ct);
+        var release = await releases.ImportAsync(input, ReleaseAccess.Actor(user), ct);
         return Results.Created($"/api/releases/{release.Id}", release);
     }
     catch (ReleaseRuleException error)
@@ -55,19 +59,21 @@ app.MapPost("/api/releases", async (BomImport input, ReleaseService releases, Ca
     {
         return Results.Problem("The demo ERP timed out. Retry the import momentarily.", statusCode: 503);
     }
-});
-app.MapGet("/api/releases/{id:guid}", async (Guid id, ReleaseService releases, CancellationToken ct) =>
+}).RequireAuthorization(ReleaseAccess.Import);
+api.MapGet("/releases/{id:guid}", async (Guid id, ReleaseService releases, CancellationToken ct) =>
 {
     var release = await releases.GetAsync(id, ct);
     return release is null ? Results.NotFound() : Results.Ok(release);
 });
-app.MapPost("/api/releases/{id:guid}/approval", async (Guid id, ReleaseService releases, CancellationToken ct) =>
+api.MapPost("/releases/{id:guid}/approval", async (Guid id, ClaimsPrincipal user, ReleaseService releases, CancellationToken ct) =>
 {
-    var release = await releases.ApproveAsync(id, DemoData.Reviewer, ct);
+    var release = await releases.ApproveAsync(id, ReleaseAccess.Actor(user), ct);
     return release is null ? Results.NotFound() : Results.Accepted($"/api/releases/{id}", release);
-});
+}).RequireAuthorization(ReleaseAccess.Approve);
 
-app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
+app.MapRazorComponents<App>().AddInteractiveServerRenderMode(options =>
+    options.ConfigureConnection = connection => connection.CloseOnAuthenticationExpiration = true)
+    .RequireAuthorization(ReleaseAccess.Read);
 await app.RunAsync();
 
 public sealed class WebEntryPoint;

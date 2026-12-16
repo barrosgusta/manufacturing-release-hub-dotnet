@@ -18,7 +18,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 .shell { width: min(1200px, calc(100% - 64px)); margin-inline: auto; }
 .topbar { background: #102729; color: #f1f9f7; }
-.bar-content { min-height: 64px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.bar-content { min-height: 64px; display: flex; flex-wrap: wrap; padding-block: 10px; justify-content: space-between; align-items: center; gap: 12px; }
+.account { display: flex; align-items: center; gap: 14px; font-size: .88rem; }
+.account span, .panel-footer span { overflow-wrap: anywhere; }
+.account .button { white-space: nowrap; padding-block: .45rem; }
+.access-message { display: grid; gap: 16px; justify-items: start; }
 .brand { display: flex; align-items: center; gap: .65rem; font-size: .93rem; font-weight: 650; }
 .brand-mark {
     display: inline-grid; place-items: center; width: 31px; height: 31px; border-radius: 7px;

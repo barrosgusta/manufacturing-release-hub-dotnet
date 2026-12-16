@@ -1,6 +1,10 @@
 <Router AppAssembly="typeof(WebEntryPoint).Assembly">
     <Found Context="route">
-        <RouteView RouteData="@route" />
+        <AuthorizeRouteView RouteData="@route">
+            <NotAuthorized>
+                <main class="shell workspace"><a href="/" data-enhance-nav="false">Sign in to continue</a></main>
+            </NotAuthorized>
+        </AuthorizeRouteView>
     </Found>
     <NotFound>
         <main class="shell">

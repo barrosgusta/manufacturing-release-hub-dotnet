@@ -42,6 +42,8 @@ public sealed class Release
     public required string Revision { get; init; }
     public required string PlanJson { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
+    public string? ImportedBySubject { get; init; }
+    public string? ApprovedBySubject { get; set; }
     public string? ApprovedBy { get; set; }
     public DateTimeOffset? ApprovedAt { get; set; }
 }

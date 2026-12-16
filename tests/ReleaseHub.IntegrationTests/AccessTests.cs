@@ -1,0 +1,213 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using ReleaseHub.Web.Security;
+using Xunit;
+using static ReleaseHub.IntegrationTests.TestIdentityProvider;
+
+namespace ReleaseHub.IntegrationTests;
+
+[Collection("Release Hub")]
+public sealed class AccessTests : ReleaseIntegrationTest
+{
+    private static HttpClient Client(WebApplicationFactory<WebEntryPoint> web) =>
+        web.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost:7188"),
+            AllowAutoRedirect = false
+        });
+
+    [Fact]
+    public async Task ApiRejectsInvalidTokensMissingDelegationAndUnassignedUsers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var other = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var client = Client(web);
+        Assert.Equal("Healthy", await client.GetStringAsync("/health", ct));
+        var path = $"/api/releases/{Guid.NewGuid()}";
+        Assert.Equal("Healthy", await client.GetStringAsync("http://localhost/health", ct));
+        foreach (var route in new[] { "/", path, "/signin-oidc", "/release-hub.css" })
+        {
+            using var insecure = await client.GetAsync("http://localhost" + route, ct);
+            Assert.Equal(HttpStatusCode.BadRequest, insecure.StatusCode);
+        }
+        using var anonymous = await client.GetAsync(path, ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Null(anonymous.Headers.Location);
+
+        foreach (var token in new[]
+        {
+            other.Token(ReleaseAccess.Viewer),
+            provider.Token(ReleaseAccess.Viewer, audience: Portal),
+            provider.Token(ReleaseAccess.Viewer, issuer: "https://issuer.test/other"),
+            provider.Token(ReleaseAccess.Viewer, tenant: Guid.NewGuid().ToString()),
+            provider.Token(ReleaseAccess.Viewer, user: ""),
+            provider.Token(ReleaseAccess.Viewer, expired: true)
+        })
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.GetAsync(path, ct);
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+
+        foreach (var token in new[]
+        {
+            provider.Token(ReleaseAccess.Approver, scope: null),
+            provider.Token(ReleaseAccess.Importer, scope: "not_access_as_user"),
+            provider.Token("NotAssigned")
+        })
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.GetAsync(path, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task PortalRejectsForeignTenantsAndExplainsMissingRoles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var browser = Client(web);
+
+        using var first = await browser.GetAsync("/", ct);
+        var foreign = provider.Callback(first.Headers.Location!, ReleaseAccess.Approver, Guid.NewGuid().ToString());
+        using var failed = await browser.PostAsync("/signin-oidc", foreign, ct);
+        Assert.Equal("/sign-in-failed", failed.Headers.Location?.OriginalString);
+        Assert.Contains("Sign-in failed", await browser.GetStringAsync("/sign-in-failed", ct));
+
+        using var second = await browser.GetAsync("/", ct);
+        Assert.Equal("issuer.test", second.Headers.Location?.Host);
+        using var callback = await browser.PostAsync("/signin-oidc", provider.Callback(second.Headers.Location!, null), ct);
+        Assert.Equal("/", callback.Headers.Location?.OriginalString);
+        using var denied = await browser.GetAsync("/", ct);
+        Assert.Equal("/access-denied", denied.Headers.Location?.AbsolutePath);
+        var html = await browser.GetStringAsync(denied.Headers.Location, ct);
+        Assert.Contains("Access required", html);
+        Assert.DoesNotContain("Load sample", html);
+        Assert.Contains("Return to the portal", await browser.GetStringAsync("/signed-out", ct));
+    }
+
+    [Fact]
+    public async Task RoleBoundariesAndFirstApproverIdentitySurviveRepeatedApproval()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var client = Client(web);
+        void As(string role, string user = Engineer) => client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", provider.Token(role, user, "profile access_as_user"));
+        var input = BomPlanner.Read(DemoData.ImportJson);
+        As(ReleaseAccess.Importer);
+        var release = await ImportAsync(client, input, ct);
+        var approval = $"/api/releases/{release.Id}/approval";
+        using var notApprover = await client.PostAsync(approval, null, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, notApprover.StatusCode);
+
+        As(ReleaseAccess.Viewer);
+        Assert.Equal("In review", (await StatusAsync(client, release.Id, ct)).Status);
+        using var cannotApprove = await client.PostAsync(approval, null, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, cannotApprove.StatusCode);
+        using var cannotImport = await client.PostAsJsonAsync("/api/releases", input, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, cannotImport.StatusCode);
+
+        As(ReleaseAccess.Approver, Reviewer);
+        using var notImporter = await client.PostAsJsonAsync("/api/releases", input, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, notImporter.StatusCode);
+        Assert.Null((await StatusAsync(client, release.Id, ct)).ApprovedAt);
+        using var approved = await client.PostAsJsonAsync(approval, new { approvedBy = "Impersonated" }, ct);
+        Assert.Equal(HttpStatusCode.Accepted, approved.StatusCode);
+        As(ReleaseAccess.Approver);
+        using var duplicate = await client.PostAsync(approval, null, ct);
+        Assert.Equal(HttpStatusCode.Accepted, duplicate.StatusCode);
+
+        var database = web.Services.GetRequiredService<IDbContextFactory<ReleaseDb>>();
+        await using var db = await database.CreateDbContextAsync(ct);
+        var saved = await db.Releases.SingleAsync(ct);
+        Assert.Equal($"{Tenant}/{Engineer}", saved.ImportedBySubject);
+        Assert.Equal($"{Tenant}/{Reviewer}", saved.ApprovedBySubject);
+        Assert.Equal("Test Reviewer", saved.ApprovedBy);
+        Assert.Equal(release.Id, (await db.PublishJobs.SingleAsync(ct)).ReleaseId);
+    }
+
+    [Fact]
+    public async Task PortalValidatesTheCodeFlowAndKeepsItsCookieOutOfTheApi()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, provider.Configure);
+        using var api = Client(web);
+        api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", provider.Token(ReleaseAccess.Importer));
+        var release = await ImportAsync(api, BomPlanner.Read(DemoData.ImportJson), ct);
+        var path = $"/?release={release.Id}";
+
+        foreach (var role in new[] { ReleaseAccess.Viewer, ReleaseAccess.Importer, ReleaseAccess.Approver })
+        {
+            using var browser = Client(web);
+            using var challenge = await browser.GetAsync(path, ct);
+            Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
+            var location = Assert.IsType<Uri>(challenge.Headers.Location);
+            var query = QueryHelpers.ParseQuery(location.Query);
+            Assert.Equal(Portal, query["client_id"].ToString());
+            Assert.Equal("code", query["response_type"].ToString());
+            Assert.Equal("S256", query["code_challenge_method"].ToString());
+            Assert.Equal("https://localhost:7188/signin-oidc", query["redirect_uri"].ToString());
+            using var callback = await browser.PostAsync("/signin-oidc", provider.Callback(location, role), ct);
+            Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+            Assert.Equal(path, callback.Headers.Location?.OriginalString);
+            var html = await browser.GetStringAsync(path, ct);
+            Assert.Contains("FRAME-01", html);
+            Assert.Contains("Test Reviewer", html);
+            Assert.Equal(role == ReleaseAccess.Approver, html.Contains("Approve and publish", StringComparison.Ordinal));
+            Assert.Equal(role == ReleaseAccess.Importer, html.Contains("New import", StringComparison.Ordinal));
+            using var noBearer = await browser.PostAsync($"/api/releases/{release.Id}/approval", null, ct);
+            Assert.Equal(HttpStatusCode.Unauthorized, noBearer.StatusCode);
+            using var forgedLogout = await browser.PostAsync("/auth/logout", new FormUrlEncodedContent([]), ct);
+            Assert.Equal(HttpStatusCode.BadRequest, forgedLogout.StatusCode);
+            var token = Regex.Match(html, "name=\\\"__RequestVerificationToken\\\"[^>]*value=\\\"([^\\\"]+)").Groups[1].Value;
+            Assert.NotEmpty(token);
+            using var logout = await browser.PostAsync("/auth/logout", new FormUrlEncodedContent(
+                new Dictionary<string, string> { ["__RequestVerificationToken"] = token }), ct);
+            Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+            Assert.Equal("/logout", logout.Headers.Location?.AbsolutePath);
+            using var after = await browser.GetAsync(path, ct);
+            Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task DemoOnlyAuthenticatesLoopbackRequests()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System);
+        using var client = Client(web);
+        client.DefaultRequestHeaders.Add("Origin", "https://example.test");
+        using var crossOrigin = await client.PostAsync($"/api/releases/{Guid.NewGuid()}/approval", null, ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, crossOrigin.StatusCode);
+        client.DefaultRequestHeaders.Remove("Origin");
+        client.DefaultRequestHeaders.Host = "example.test";
+        using var foreignHost = await client.GetAsync("/api/demo/bom", ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, foreignHost.StatusCode);
+        var remote = await web.Server.SendAsync(context =>
+        {
+            context.Request.Host = new("localhost");
+            context.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.10");
+            context.Request.Path = "/api/demo/bom";
+            context.Request.Method = "GET";
+        }, ct);
+        Assert.Equal(401, remote.Response.StatusCode);
+    }
+}

@@ -6,7 +6,13 @@ source scripts/local-runtime.sh
 
 require_dotnet
 command -v curl >/dev/null
-web_port="${RELEASE_HUB_WEB_PORT:-5188}"
+auth_mode="${Authentication__Mode-Demo}"
+case "$auth_mode" in
+    Demo) web_host=http://127.0.0.1; web_port="${RELEASE_HUB_WEB_PORT:-5188}" ;;
+    Entra) web_host=https://localhost; web_port="${RELEASE_HUB_WEB_PORT:-7188}" ;;
+    *) echo 'Use Demo or Entra for Authentication__Mode.' >&2; exit 1 ;;
+esac
+web_url="$web_host:$web_port"
 erp_port="${RELEASE_HUB_ERP_PORT:-5189}"
 pg_port="${RELEASE_HUB_PG_PORT:-55488}"
 for port in "$web_port" "$erp_port" "$pg_port"; do
@@ -62,15 +68,19 @@ wait_for_health() {
 
 launch 0 ReleaseHub.MockErp --urls "http://127.0.0.1:$erp_port"
 wait_for_health "http://127.0.0.1:$erp_port" "${children[0]}" "$PG_WORKSPACE/ReleaseHub.MockErp.log"
-launch 1 ReleaseHub.Web --urls "http://127.0.0.1:$web_port" --contentRoot "$PWD/src/ReleaseHub.Web"
-wait_for_health "http://127.0.0.1:$web_port" "${children[1]}" "$PG_WORKSPACE/ReleaseHub.Web.log"
+Authentication__Mode="$auth_mode" launch 1 ReleaseHub.Web --urls "$web_url" --contentRoot "$PWD/src/ReleaseHub.Web"
+wait_for_health "$web_url" "${children[1]}" "$PG_WORKSPACE/ReleaseHub.Web.log"
 launch 2 ReleaseHub.Worker
 
-printf '\nManufacturing Release Hub  http://127.0.0.1:%s/\n' "$web_port"
+printf '\nManufacturing Release Hub  %s/ (%s)\n' "$web_url" "$auth_mode"
 printf 'Mock ERP health            http://127.0.0.1:%s/health\n' "$erp_port"
 printf 'Publishing worker PID      %s\n' "${children[2]}"
 printf 'Local logs                 %s\n\n' "$PG_WORKSPACE"
-printf '%s\n' 'Load sample, preview changes, then approve and publish. Press Ctrl+C to stop.'
+if [[ "$auth_mode" == Demo ]]; then
+    printf '%s\n' 'Load sample, preview changes, then approve and publish. Press Ctrl+C to stop.'
+else
+    printf '%s\n' 'Sign in with a user assigned a Release Hub role. Press Ctrl+C to stop.'
+fi
 
 while true; do
     for pid in "${children[0]}" "${children[1]}"; do

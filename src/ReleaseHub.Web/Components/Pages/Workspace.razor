@@ -1,17 +1,33 @@
 @page "/"
+@attribute [Authorize(Policy = ReleaseAccess.Read)]
 @rendermode InteractiveServer
 @implements IAsyncDisposable
 @inject ReleaseService Releases
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject ILogger<Workspace> Logger
+@inject IAuthorizationService Authorization
+@inject ReleaseAuthentication Authentication
 
 <PageTitle>Manufacturing Release Hub</PageTitle>
 
 <header class="topbar">
     <div class="shell bar-content">
         <div class="brand"><span class="brand-mark" aria-hidden="true">MR</span> Manufacturing Release Hub</div>
-        <span class="environment"><span aria-hidden="true"></span> Local demo</span>
+        @if (Authentication.IsDemo)
+        {
+            <span class="environment"><span aria-hidden="true"></span> Local demo</span>
+        }
+        else
+        {
+            <div class="account">
+                <span>@DisplayName</span>
+                <form method="post" action="/auth/logout">
+                    <AntiforgeryToken />
+                    <button type="submit" class="button secondary">Sign out</button>
+                </form>
+            </div>
+        }
     </div>
 </header>
 
@@ -19,9 +35,10 @@
     <div class="page-header">
         <div>
             <h1>Assembly releases</h1>
-            <p>Review bill of materials changes before publishing them to the ERP.</p>
+            <p>@(CanApprove ? "Review bill of materials changes before publishing them to the ERP."
+                : CanImport ? "Prepare a release and share its link with an approver." : "View assembly changes and track delivery to the ERP.")</p>
         </div>
-        @if (Current is not null)
+        @if (Current is not null && CanImport)
         {
             <a class="button secondary" href="/">New import</a>
         }
@@ -41,7 +58,16 @@
         <div class="callout notice">@waiting</div>
     }
 
-    @if (Current is null)
+    @if (Current is null && !CanImport)
+    {
+        <section class="panel import-panel">
+            <div class="panel-content access-message">
+                <h2>@(CanApprove ? "Review a release" : "View a release")</h2>
+                <p>Open a release link from an importer to see its changes and publish history.</p>
+            </div>
+        </section>
+    }
+    else if (Current is null)
     {
         <section class="panel import-panel" aria-labelledby="import-heading">
             <div class="panel-header">
@@ -98,10 +124,14 @@
                     </table>
                 </div>
                 <div class="panel-footer">
-                    @if (Current.ApprovedAt is null)
+                    @if (Current.ApprovedAt is null && CanApprove)
                     {
-                        <span>Reviewing as @DemoData.Reviewer</span>
+                        <span>Reviewing as @DisplayName</span>
                         <button class="button primary" disabled="@Busy" @onclick="ApproveAsync">Approve and publish</button>
+                    }
+                    else if (Current.ApprovedAt is null)
+                    {
+                        <span>@(CanImport ? "Send this page’s URL to an approver for review." : "Awaiting approval")</span>
                     }
                     else
                     {
@@ -146,6 +176,9 @@
 </main>
 
 @code {
+    [CascadingParameter]
+    private Task<AuthenticationState> Session { get; set; } = default!;
+
     [SupplyParameterFromQuery(Name = "release")]
     public Guid? ReleaseId { get; set; }
 
@@ -157,9 +190,32 @@
     private string? Error { get; set; }
     private bool Busy { get; set; }
     private ReleaseDetails? Current { get; set; }
+    private bool CanImport { get; set; }
+    private bool CanApprove { get; set; }
+    private string? DisplayName { get; set; }
+
+    // Blazor event handlers run on the circuit and do not pass through API authorization.
+    private async Task<ReleaseActor?> RequireAsync(string policy)
+    {
+        var user = (await Session).User;
+        if ((await Authorization.AuthorizeAsync(user, policy)).Succeeded)
+            return ReleaseAccess.Actor(user);
+        Error = "You no longer have access to this action. Sign in again to refresh your permissions.";
+        return null;
+    }
 
     protected override async Task OnParametersSetAsync()
     {
+        var actor = await RequireAsync(ReleaseAccess.Read);
+        if (actor is null)
+        {
+            Current = null;
+            return;
+        }
+        DisplayName = actor.DisplayName;
+        var user = (await Session).User;
+        CanImport = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Import)).Succeeded;
+        CanApprove = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Approve)).Succeeded;
         if (ReleaseId is { } id && Current?.Id != id)
         {
             Current = await Releases.GetAsync(id, stopping.Token);
@@ -214,6 +270,8 @@
 
     private async Task LoadSampleAsync()
     {
+        if (await RequireAsync(ReleaseAccess.Import) is null)
+            return;
         Busy = true;
         Error = null;
         try { await SetEditorTextAsync(DemoData.ImportJson); }
@@ -222,6 +280,8 @@
 
     private async Task ReadFileAsync(InputFileChangeEventArgs change)
     {
+        if (await RequireAsync(ReleaseAccess.Import) is null)
+            return;
         Busy = true;
         Error = null;
         try
@@ -238,6 +298,9 @@
 
     private async Task ImportAsync()
     {
+        var actor = await RequireAsync(ReleaseAccess.Import);
+        if (actor is null)
+            return;
         Busy = true;
         Error = null;
         try
@@ -250,7 +313,7 @@
                 throw new ReleaseRuleException("Enter a BOM document.");
 
             var json = await ReadBomTextAsync(await reference.OpenReadStreamAsync(MaxBomBytes, stopping.Token), stopping.Token);
-            Current = await Releases.ImportAsync(BomPlanner.Read(json), stopping.Token);
+            Current = await Releases.ImportAsync(BomPlanner.Read(json), actor, stopping.Token);
             Navigation.NavigateTo($"/?release={Current.Id}", replace: true);
         }
         catch (JsonException) { Error = "Enter valid BOM JSON."; }
@@ -280,11 +343,14 @@
     {
         if (Current is null)
             return;
+        var actor = await RequireAsync(ReleaseAccess.Approve);
+        if (actor is null)
+            return;
         Busy = true;
         Error = null;
         try
         {
-            Current = await Releases.ApproveAsync(Current.Id, DemoData.Reviewer, stopping.Token);
+            Current = await Releases.ApproveAsync(Current.Id, actor, stopping.Token);
             if (Current is null) Error = "This release could not be found.";
         }
         finally { Busy = false; }
@@ -293,16 +359,31 @@
     private async Task PollAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(750));
+        var reviewTicks = 0;
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
                 await InvokeAsync(async () =>
                 {
-                    if (Busy || Current is not { Status: "Pending" or "Publishing" or "NeedsReconciliation" } started)
+                    if (Busy || Current is not { } started)
                         return;
+                    // Another user may approve a shared link while this tab is open.
+                    if (started.Status == "In review")
+                    {
+                        if (Authentication.IsDemo || ++reviewTicks % 4 != 0)
+                            return;
+                    }
+                    else if (started.Status is not ("Pending" or "Publishing" or "NeedsReconciliation"))
+                        return;
+                    if (await RequireAsync(ReleaseAccess.Read) is null)
+                    {
+                        Current = null;
+                        StateHasChanged();
+                        return;
+                    }
                     var latest = await Releases.GetAsync(started.Id, ct);
-                    if (latest is not null && Current?.Id == started.Id)
+                    if (latest is not null && ReferenceEquals(Current, started) && latest.ApprovedAt is not null)
                     {
                         Current = latest;
                         StateHasChanged();

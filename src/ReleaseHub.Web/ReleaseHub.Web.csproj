@@ -1,7 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <UserSecretsId>manufacturing-release-hub-web-9cc580e8</UserSecretsId>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ReleaseHub.Core/ReleaseHub.Core.csproj" />
     <ProjectReference Include="../ReleaseHub.ServiceDefaults/ReleaseHub.ServiceDefaults.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.1" />
+    <!-- IdentityModel still selects an affected transitive version (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.0" PrivateAssets="all" />
   </ItemGroup>
 </Project>
