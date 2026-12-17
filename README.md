@@ -6,7 +6,25 @@ Try it without an account, or [configure Microsoft Entra ID](docs/entra-id.md) t
 
 ## Run locally
 
-Install the .NET 11 SDK and PostgreSQL 18 server binaries. On macOS, Homebrew provides the server binaries with `brew install postgresql@18`. The scripts also use Bash, OpenSSL and curl.
+### With Docker Compose
+
+With Docker, Buildx, Compose v2 or later, Bash and OpenSSL installed, run
+
+```bash
+./scripts/compose.sh
+```
+
+Open [the portal](http://127.0.0.1:5188). Select **Load sample**, **Preview changes**, then **Approve and publish**. The mock ERP commits the change and loses its first acknowledgement. In **Operations**, look for two attempts and one published release. The [ERP receipts](http://127.0.0.1:5189/api/assemblies/FRAME-01/receipts) should show one receipt at version 2 on a fresh volume.
+
+Compose builds the portal, worker and mock ERP from [one multi-stage Dockerfile](Dockerfile). The .NET services run as a non-root user and report readiness through `/health`. A one-shot `migrate` job uses the portal image with a separate schema owner. The portal and worker wait for it to succeed and for the ERP to be healthy. Their database role can append audit records and read migration history. The mock ERP owns its own database.
+
+This is a local Development demo. Only the portal and mock ERP publish host ports, both on `127.0.0.1`. Keep those bindings local. The portal accepts the Docker bridge gateway as a peer in this mode and still requires a loopback Host and a matching Origin when present. For Entra sign-in use the [native or Aspire launchers](docs/entra-id.md).
+
+The launcher generates random credentials in the ignored `.env.compose` file on first use. Keep it private and retain it while the PostgreSQL volume exists. For a background run, use `./scripts/compose.sh up --build -d --wait`. Use `./scripts/compose.sh down` to stop and preserve the data. Use `./scripts/compose.sh down --volumes` only to discard the demo databases and replay the sample from scratch.
+
+### Native prerequisites
+
+For the two launchers below, install the .NET 11 SDK and PostgreSQL 18 server binaries. On macOS, Homebrew provides the server binaries with `brew install postgresql@18`. The scripts also use Bash, OpenSSL and curl.
 
 ### With the Aspire dashboard
 
@@ -53,7 +71,7 @@ A definitive ERP version conflict ends the job and calls for a new preview and a
 
 ### Identity and permissions
 
-Both launchers default to a loopback-only Development demo. The server simulates a handoff in one browser. Alex Demo imports the revision, Morgan Demo reviews it and Riley Demo handles recovery. Starting the web app directly requires an explicit authentication mode. Missing or invalid Entra settings stop startup.
+All launchers default to a local Development demo. The server simulates a handoff in one browser. Alex Demo imports the revision, Morgan Demo reviews it and Riley Demo handles recovery. Starting the web app directly requires an explicit authentication mode. Missing or invalid Entra settings stop startup.
 
 In [Entra mode](docs/entra-id.md), the Blazor portal uses OpenID Connect and a secure session cookie. The API accepts delegated access tokens for its own audience. Both enforce the same role policies on the server.
 
@@ -90,6 +108,8 @@ To try both recovery actions, use a fresh local demo with the mock ERP's optiona
 
 ```bash
 Erp__RecoveryDemo=true ./scripts/dev.sh
+# Or with a fresh Compose volume
+Erp__RecoveryDemo=true ./scripts/compose.sh
 # Or with the Aspire dashboard
 Erp__RecoveryDemo=true ./scripts/aspire.sh
 ```
@@ -126,4 +146,16 @@ On a Docker-capable machine, `dotnet test` runs the same tests with Testcontaine
 
 The [access tests](tests/ReleaseHub.IntegrationTests/AccessTests.cs) replace Entra discovery and token exchange locally. They exercise the real sign-in callback, session cookie, sign-out protection, API token validation, self-approval denial and competing reviewers without tenant credentials. The [workflow tests](tests/ReleaseHub.IntegrationTests/WorkflowTests.cs) cover pagination, legacy data, append-only history and rollback when an audit write fails.
 
-GitHub Actions builds the Release configuration and runs this PostgreSQL integration suite on pull requests and pushes to `main`.
+### Recover from a real worker crash
+
+With Docker Compose, Bash, OpenSSL, curl and jq available, run
+
+```bash
+./scripts/test-containers.sh
+```
+
+The test builds the images in an isolated Compose project with random loopback ports, disposable credentials and a fresh PostgreSQL volume. It imports and approves a sample, then waits for the durable ERP receipt while the mock ERP holds the HTTP response. It sends `SIGKILL` to the worker and confirms the hub still shows **Publishing**. A new worker waits for the real 30-second lease to expire and retries the same release.
+
+The test checks the audit sequence, the approved BOM including the manual line, and the original receipt at version 2. Two delivery attempts must produce exactly one ERP update. The test removes its own containers, images and volume on exit.
+
+GitHub Actions runs the Release build and PostgreSQL integration suite alongside the container recovery test on pull requests and pushes to `main`. Both jobs run locally on the runner without publishing images or deploying infrastructure.

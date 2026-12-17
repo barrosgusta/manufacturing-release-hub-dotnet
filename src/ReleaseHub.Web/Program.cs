@@ -5,15 +5,19 @@ using ReleaseHub;
 using ReleaseHub.Web.Components;
 using ReleaseHub.Web.Security;
 
+// The one-shot migration container needs only the schema owner's connection.
+// Never start HTTP listeners or initialize authentication with those credentials.
+if (args is ["--migrate"])
+{
+    await ReleaseDatabase.MigrateAsync(new ConfigurationBuilder().AddEnvironmentVariables().Build());
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var authentication = ReleaseAuthentication.Configure(builder);
 builder.AddReleaseHubDefaults<ReleaseDb>(ReleaseTelemetry.Name);
 builder.Services.AddDbContextFactory<ReleaseDb>((services, options) =>
-{
-    var connection = services.GetRequiredService<IConfiguration>().GetConnectionString("hubdb")
-        ?? throw new InvalidOperationException("Set ConnectionStrings__hubdb to the release database.");
-    options.UseNpgsql(connection, npgsql => npgsql.MigrationsAssembly(typeof(WebEntryPoint).Assembly.FullName));
-});
+    ReleaseDatabase.Configure(options, services.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpClient<ErpClient>((services, client) =>
 {
@@ -32,7 +36,10 @@ var app = builder.Build();
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ReleaseDb>();
-    await db.Database.MigrateAsync();
+    if (app.Configuration.GetValue("Database:ApplyMigrations", true))
+        await db.Database.MigrateAsync();
+    else if ((await db.Database.GetPendingMigrationsAsync()).Any())
+        throw new InvalidOperationException("The release database needs migrations. Run the migration job first.");
 }
 
 authentication.Use(app);

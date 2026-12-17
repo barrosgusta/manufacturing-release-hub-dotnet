@@ -1,0 +1,15 @@
+**
+!global.json
+!Directory.Build.props
+!containers/health.sh
+!containers/init.sql
+!src/ReleaseHub.Core/**
+!src/ReleaseHub.ServiceDefaults/**
+!src/ReleaseHub.Web/**
+!src/ReleaseHub.Worker/**
+!src/ReleaseHub.MockErp/**
+**/bin
+**/obj
+**/.DS_Store
+**/.env*
+**/appsettings.*.local.json

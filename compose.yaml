@@ -1,0 +1,85 @@
+x-portal-build: &portal-build
+  context: .
+  target: portal
+
+x-hub-connection: &hub-connection "Host=postgres;Database=release_hub;Username=hub_runtime;Password=${RELEASE_HUB_PASSWORD:?Use ./scripts/compose.sh}"
+
+services:
+  postgres:
+    build:
+      context: .
+      target: postgres
+    environment:
+      POSTGRES_PASSWORD: ${RELEASE_POSTGRES_PASSWORD:?Use ./scripts/compose.sh}
+      RELEASE_MIGRATOR_PASSWORD: ${RELEASE_MIGRATOR_PASSWORD:?Use ./scripts/compose.sh}
+      RELEASE_HUB_PASSWORD: ${RELEASE_HUB_PASSWORD:?Use ./scripts/compose.sh}
+      RELEASE_ERP_PASSWORD: ${RELEASE_ERP_PASSWORD:?Use ./scripts/compose.sh}
+    volumes:
+      - data:/var/lib/postgresql
+    healthcheck:
+      # The temporary server during initdb listens only on a Unix socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: *portal-build
+    command: ["--migrate"]
+    healthcheck:
+      disable: true
+    environment:
+      ConnectionStrings__hubdb: "Host=postgres;Database=release_hub;Username=hub_migrator;Password=${RELEASE_MIGRATOR_PASSWORD}"
+      Database__GrantDemoAccess: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mock-erp:
+    build:
+      context: .
+      target: mock-erp
+    environment:
+      DOTNET_ENVIRONMENT: Development
+      ConnectionStrings__erpdb: "Host=postgres;Database=mock_erp;Username=mock_erp;Password=${RELEASE_ERP_PASSWORD}"
+      Erp__FailFirstAck: "true"
+      Erp__RecoveryDemo: "${Erp__RecoveryDemo:-false}"
+      Erp__HoldFirstAck: "${Erp__HoldFirstAck:-false}"
+    ports:
+      - "127.0.0.1:${RELEASE_HUB_ERP_PORT:-5189}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  portal:
+    build: *portal-build
+    environment:
+      DOTNET_ENVIRONMENT: Development
+      Authentication__Mode: Demo
+      Authentication__AllowDockerGateway: "true"
+      Database__ApplyMigrations: "false"
+      ConnectionStrings__hubdb: *hub-connection
+      Erp__Url: http://mock-erp:8080/
+    ports:
+      - "127.0.0.1:${RELEASE_HUB_WEB_PORT:-5188}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mock-erp:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      target: worker
+    environment:
+      ConnectionStrings__hubdb: *hub-connection
+      Erp__Url: http://mock-erp:8080/
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mock-erp:
+        condition: service_healthy
+
+volumes:
+  data:

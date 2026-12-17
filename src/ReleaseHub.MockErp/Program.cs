@@ -16,6 +16,7 @@ var app = builder.Build();
 // Opt-in local rehearsal. The first five writes are refused before the transaction.
 // The existing post-commit 503 then exercises the worker's receipt-only path.
 var recoveryDemo = app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Erp:RecoveryDemo");
+var holdAck = app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Erp:HoldFirstAck");
 var refusalsLeft = 5;
 var receiptDelay = 1;
 
@@ -110,6 +111,11 @@ app.MapPost("/api/assemblies/{id}/publishes", async (
     await tx.CommitAsync(ct);
     ReleaseTelemetry.ErpCommits.Add(1);
     RecordReceipt("committed", assembly.Version);
+
+    // The process recovery test observes the durable receipt and kills the worker
+    // while its HTTP request is still in flight. Replays return above without waiting.
+    if (holdAck)
+        await Task.Delay(TimeSpan.FromSeconds(15), ct);
 
     if (configuration.GetValue<bool>("Erp:FailFirstAck"))
         return Results.Problem("Synthetic acknowledgement failure after commit.", statusCode: 503);
