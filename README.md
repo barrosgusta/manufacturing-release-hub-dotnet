@@ -164,4 +164,12 @@ The test builds the images in an isolated Compose project with random loopback p
 
 The test checks the audit sequence, the approved BOM including the manual line, and the original receipt at version 2. Two delivery attempts must produce exactly one ERP update. The test removes its own containers, images and volume on exit.
 
-On pull requests and pushes to `main`, [GitHub Actions](.github/workflows/ci.yml) runs three jobs in parallel. The first builds the Release configuration and runs the PostgreSQL integration suite. The second builds the containers and tests worker recovery. The third runs `./scripts/test-terraform.sh` with a mocked Azure provider. CI uses read-only repository permissions and never signs in to Azure, publishes images or deploys infrastructure.
+### CI and delivery
+
+On pull requests and pushes to `main`, [GitHub Actions](.github/workflows/ci.yml) runs three read-only jobs in parallel.
+
+- Build the Release configuration and run the PostgreSQL integration suite.
+- Test the delivery safeguards, build the containers and verify worker crash recovery.
+- Validate Terraform and test the Azure plans with a mocked provider.
+
+The [manual delivery workflow](.github/workflows/delivery.yml) reuses these checks on private `main` and saves the exact three application images exercised by the crash test for one day. **Azure sign-in, registry publishing and deployments are disabled.** The [delivery guide](docs/delivery.md) explains the Azure OIDC trust boundary, artifact verification and how to test the workflow locally.

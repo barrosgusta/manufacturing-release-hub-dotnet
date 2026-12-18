@@ -42,7 +42,7 @@ flowchart LR
 
 ## Staged rollout contract
 
-**A live deployment would incur charges.** The design includes a [Premium registry for Private Link](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-private-link), private endpoints, PostgreSQL and running replicas. No deployment workflow is included. The following describes the prerequisites for future work.
+**A live deployment would incur charges.** The design includes a [Premium registry for Private Link](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-private-link), private endpoints, PostgreSQL and running replicas. The [delivery workflow](../../docs/delivery.md) stops at a GitHub artifact. Terraform defaults to `enable_github_publisher = false`, so the foundation creates no GitHub identity, federated credential or push grant. Neither a migration nor an infrastructure or application deployment runs in GitHub Actions.
 
 | Stage | Inputs | Result |
 | --- | --- | --- |

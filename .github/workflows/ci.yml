@@ -4,13 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    outputs:
+      artifact_id:
+        value: ${{ jobs.containers.outputs.artifact_id }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   verify:
@@ -40,13 +44,34 @@ jobs:
     name: Container build and worker crash recovery
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Test delivery safeguards without cloud access
+        run: ./scripts/test-delivery.sh
+
       - name: Build images and verify recovery after a lost acknowledgement
+        env:
+          RELEASE_HUB_BUNDLE: >-
+            ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+                github.repository_id == '1501464936' && github.event.repository.private == true &&
+                format('{0}/candidate', runner.temp) || '' }}
         run: ./scripts/test-containers.sh
+
+      - name: Retain the tested images for this manual run
+        id: upload
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
 
   terraform:
     name: Terraform validation and mocked Azure plans

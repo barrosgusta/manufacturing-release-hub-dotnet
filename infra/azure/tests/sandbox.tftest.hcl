@@ -75,6 +75,15 @@ run "foundation" {
   command = plan
 
   assert {
+    condition = (
+      length(azurerm_user_assigned_identity.publisher) == 0 &&
+      length(azurerm_federated_identity_credential.main) == 0 &&
+      length(azurerm_role_assignment.push) == 0 && output.github_publisher == null
+    )
+    error_message = "The default sandbox must not trust GitHub or grant push access."
+  }
+
+  assert {
     condition     = length(azurerm_container_app.hub) == 0 && length(azurerm_container_app_job.migrate) == 0 && length(azurerm_role_assignment.read) == 0
     error_message = "Bootstrap must not start workloads or require pre-existing secrets."
   }
@@ -99,6 +108,43 @@ run "foundation" {
       one(azurerm_private_dns_a_record.apps.records) == azurerm_container_app_environment.hub.static_ip_address
     )
     error_message = "Both databases and all four DNS paths must exist."
+  }
+}
+
+run "github_publisher" {
+  command = plan
+  variables {
+    enable_github_publisher = true
+  }
+  override_resource {
+    target          = azurerm_user_assigned_identity.publisher[0]
+    override_during = plan
+    values = {
+      id           = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-mrh-fixture/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mrh-fixture-publisher"
+      principal_id = "99999999-9999-4999-8999-999999999994"
+      client_id    = "88888888-8888-4888-8888-888888888888"
+    }
+  }
+  assert {
+    condition = (
+      azurerm_federated_identity_credential.main[0].user_assigned_identity_id == azurerm_user_assigned_identity.publisher[0].id &&
+      azurerm_federated_identity_credential.main[0].issuer == "https://token.actions.githubusercontent.com" &&
+      one(azurerm_federated_identity_credential.main[0].audience) == "api://AzureADTokenExchange" &&
+      azurerm_federated_identity_credential.main[0].subject == "repo:barrosgusta@59765082/manufacturing-release-hub-dotnet@1501464936:ref:refs/heads/main"
+    )
+    error_message = "Federate only this repository's main branch with Azure."
+  }
+  assert {
+    condition = (
+      azurerm_role_assignment.push[0].principal_id == azurerm_user_assigned_identity.publisher[0].principal_id &&
+      azurerm_role_assignment.push[0].role_definition_name == "AcrPush" &&
+      azurerm_role_assignment.push[0].scope == azurerm_container_registry.hub.id &&
+      output.github_publisher.client_id == azurerm_user_assigned_identity.publisher[0].client_id &&
+      output.github_publisher.registry == azurerm_container_registry.hub.name &&
+      length(azurerm_role_assignment.read) == 0 && length(azurerm_container_app.hub) == 0 &&
+      length(azurerm_container_app_job.migrate) == 0
+    )
+    error_message = "Image publishing must be independent of workloads, migrations and secret access."
   }
 }
 

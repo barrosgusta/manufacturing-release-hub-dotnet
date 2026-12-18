@@ -1,0 +1,79 @@
+name: Delivery candidate
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: delivery-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: >-
+      github.repository_id == '1501464936' && github.event.repository.private == true &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish tested images to the private sandbox registry
+    needs: candidate
+    # Source lock. No dispatch input, secret or repository variable can enable this job.
+    if: >-
+      false && needs.candidate.outputs.artifact_id != '' &&
+      github.repository_id == '1501464936' && github.event.repository.private == true &&
+      github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, release-hub-private]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+      ACR_NAME: ${{ vars.ACR_NAME }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the artifact from this run and isolate credentials
+        env:
+          ARTIFACT_ID: ${{ needs.candidate.outputs.artifact_id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$ACR_NAME" =~ ^acrmrh[a-z0-9]{5,12}$ ]]
+          mkdir -m 700 "$RUNNER_TEMP/azure" "$RUNNER_TEMP/docker"
+          {
+            echo "RELEASE_HUB_BUNDLE=$RUNNER_TEMP/candidate"
+            echo "AZURE_CONFIG_DIR=$RUNNER_TEMP/azure"
+            echo "DOCKER_CONFIG=$RUNNER_TEMP/docker"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/candidate
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Check commit, checksum and image IDs before Azure sign-in
+        run: ./scripts/release-images.sh restore
+
+      - name: Exchange GitHub OIDC token for Azure access
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Push by commit and record immutable registry digests
+        run: ./scripts/release-images.sh publish
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/release.json
+          if-no-files-found: error

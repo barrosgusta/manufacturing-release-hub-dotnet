@@ -59,7 +59,7 @@ compose exec -T worker bash -ec '
     [[ "$status" == 401 ]]
 '
 [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H 'Origin: https://example.test' "$web/api/demo/bom")" == 401 ]]
-compose exec -T postgres psql -X -U postgres -d release_hub -At -v ON_ERROR_STOP=1 <<'SQL' | grep -qx t
+compose exec -T postgres psql -X -U postgres -d release_hub -At -v ON_ERROR_STOP=1 <<'SQL' | grep -x t >/dev/null
 SELECT NOT has_schema_privilege('hub_runtime', 'public', 'CREATE')
    AND NOT has_table_privilege('hub_runtime', '"__EFMigrationsHistory"', 'INSERT,UPDATE,DELETE')
    AND NOT has_table_privilege('hub_runtime', 'release_events', 'UPDATE,DELETE')
@@ -91,3 +91,14 @@ request "$erp" | jq -e --argjson plan "$(jq '.plan.lines' <<< "$after")" '
     .version == 2 and .lines == $plan and
     any(.lines[]; .id == "M-01" and .managedByImport == false)' >/dev/null
 echo "PASS: replacement worker recovered the expired lease. One unchanged receipt, version 2, approved BOM and manual line intact."
+
+# Export only the images from the containers we just exercised, before teardown.
+if [[ -n "${RELEASE_HUB_BUNDLE:-}" ]]; then
+    images=()
+    for service in portal worker mock-erp; do
+        container=$(compose ps -q "$service")
+        image=$(docker inspect --format '{{.Image}}' "$container")
+        images+=("$image")
+    done
+    ./scripts/release-images.sh pack "${images[@]}"
+fi
