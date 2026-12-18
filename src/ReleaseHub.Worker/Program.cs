@@ -5,11 +5,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using ReleaseHub;
 
-// Only expose a loopback probe when the AppHost allocates a port.
+// Aspire and Compose probe loopback. A platform health probe reaches the
+// container IP directly, with no application ingress on the worker.
 if (int.TryParse(Environment.GetEnvironmentVariable("RELEASE_HUB_HEALTH_PORT"), out var port))
 {
     var builder = WebApplication.CreateBuilder(args);
-    builder.WebHost.UseUrls($"http://localhost:{port}");
+    var host = builder.Configuration.GetValue<bool>("RELEASE_HUB_HEALTH_BIND_ALL") ? "0.0.0.0" : "localhost";
+    builder.WebHost.UseUrls($"http://{host}:{port}");
     ConfigureWorker(builder);
     builder.Services.AddHealthChecks().AddCheck<DispatchHealth>("dispatch-loop");
     var app = builder.Build();

@@ -69,6 +69,12 @@ The Blazor portal and ASP.NET Core API create an immutable diff from the current
 
 A definitive ERP version conflict ends the job and calls for a new preview and approval. If an acknowledgement is still uncertain when publishing stops, the job enters **Needs reconciliation**. The worker checks the ERP by release ID without submitting another publish. A missing receipt leaves the outcome open, and a matching receipt records the published ERP version. The demo retains manual ERP lines through both diff generation and publishing. The fixture database and fault injection are designed for local development.
 
+### Azure infrastructure
+
+The [Terraform sandbox](infra/azure/README.md) models a private Azure Container Apps environment, two PostgreSQL databases, an image registry and Key Vault. It separates infrastructure setup, a manual migration job and the running services. The portal requires Entra, the mock ERP accepts only internal traffic, and the worker has no ingress.
+
+Run `./scripts/test-terraform.sh` with Terraform 1.17.x to validate the configuration and test the plans locally. The tests use a mocked Azure provider and synthetic inputs. They need no Azure subscription and create no cloud resources. A real deployment would incur charges.
+
 ### Identity and permissions
 
 All launchers default to a local Development demo. The server simulates a handoff in one browser. Alex Demo imports the revision, Morgan Demo reviews it and Riley Demo handles recovery. Starting the web app directly requires an explicit authentication mode. Missing or invalid Entra settings stop startup.
@@ -158,4 +164,4 @@ The test builds the images in an isolated Compose project with random loopback p
 
 The test checks the audit sequence, the approved BOM including the manual line, and the original receipt at version 2. Two delivery attempts must produce exactly one ERP update. The test removes its own containers, images and volume on exit.
 
-GitHub Actions runs the Release build and PostgreSQL integration suite alongside the container recovery test on pull requests and pushes to `main`. Both jobs run locally on the runner without publishing images or deploying infrastructure.
+On pull requests and pushes to `main`, [GitHub Actions](.github/workflows/ci.yml) runs three jobs in parallel. The first builds the Release configuration and runs the PostgreSQL integration suite. The second builds the containers and tests worker recovery. The third runs `./scripts/test-terraform.sh` with a mocked Azure provider. CI uses read-only repository permissions and never signs in to Azure, publishes images or deploys infrastructure.

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 
@@ -138,6 +139,23 @@ public sealed record ReleaseAuthentication(bool IsDemo)
     {
         if (!IsDemo)
         {
+            // Trust one ingress hop for the original scheme only, before HTTPS checks and redirects.
+            if (app.Configuration["Ingress:TrustedSubnet"] is { } subnet)
+            {
+                if (!System.Net.IPNetwork.TryParse(subnet, out var network) || network.PrefixLength == 0)
+                    throw new InvalidOperationException("Set Ingress:TrustedSubnet to the ingress proxy CIDR.");
+
+                var headers = new ForwardedHeadersOptions
+                {
+                    ForwardedHeaders = ForwardedHeaders.XForwardedProto,
+                    ForwardLimit = 1
+                };
+                headers.KnownProxies.Clear();
+                headers.KnownIPNetworks.Clear();
+                headers.KnownIPNetworks.Add(network);
+                app.UseForwardedHeaders(headers);
+            }
+
             app.Use(async (context, next) =>
             {
                 if (!context.Request.IsHttps && context.Request.Path.Value is not ("/health" or "/alive"))

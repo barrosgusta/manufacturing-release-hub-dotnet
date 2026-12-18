@@ -18,7 +18,7 @@ internal static class ReleaseDatabase
         await using var db = new ReleaseDb(options.Options);
         await db.Database.MigrateAsync();
 
-        // Only Compose provisions this role. Keep the runtime out of schema changes
+        // Compose and the Azure sandbox provision this role. Keep the runtime out of schema changes
         // and grant writes only on the tables used by the portal and worker.
         if (configuration.GetValue<bool>("Database:GrantDemoAccess"))
         {

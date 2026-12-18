@@ -5,3 +5,11 @@
 .DS_Store
 .env
 .env.compose*
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.*
+crash.log
+crash.*.log

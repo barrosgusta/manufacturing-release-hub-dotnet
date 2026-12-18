@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +23,42 @@ public sealed class AccessTests : ReleaseIntegrationTest
             BaseAddress = new Uri("https://localhost:7188"),
             AllowAutoRedirect = false
         });
+
+    [Fact]
+    public async Task EntraUsesOnlyTheTrustedIngressSchemeForRedirects()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new TestIdentityProvider();
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System, builder =>
+        {
+            provider.Configure(builder);
+            builder.UseSetting("Ingress:TrustedSubnet", "10.42.0.0/23");
+        });
+
+        async Task<HttpResponse> Request(string peer, string scheme)
+        {
+            var result = await web.Server.SendAsync(context =>
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Parse(peer);
+                context.Request.Host = new("portal.example.test");
+                context.Request.Scheme = "http";
+                context.Request.Method = "GET";
+                context.Request.Path = "/";
+                context.Request.Headers["X-Forwarded-Proto"] = scheme;
+                context.Request.Headers["X-Forwarded-Host"] = "other.example.test";
+            }, ct);
+            return result.Response;
+        }
+
+        Assert.Equal(400, (await Request("10.42.2.1", "https")).StatusCode);
+        Assert.Equal(400, (await Request("127.0.0.1", "https")).StatusCode);
+        Assert.Equal(400, (await Request("10.42.0.5", "https, http")).StatusCode);
+        var response = await Request("10.42.1.5", "https");
+        Assert.Equal(302, response.StatusCode);
+        var redirect = new Uri(response.Headers.Location.ToString());
+        Assert.Equal("https://portal.example.test/signin-oidc", QueryHelpers.ParseQuery(redirect.Query)["redirect_uri"]);
+    }
 
     [Fact]
     public async Task ApiRejectsInvalidTokensMissingDelegationAndUnassignedUsers()
