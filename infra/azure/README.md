@@ -12,7 +12,7 @@ Install Terraform 1.17.x and run this from the repository root.
 
 The script checks formatting, initializes the locked AzureRM provider with backend initialization disabled, validates the configuration and runs [plan-only tests](tests/). The first run downloads the provider. [Terraform's mock provider](https://developer.hashicorp.com/terraform/language/tests/mocking) supplies synthetic Azure responses. No Azure login, subscription, Docker daemon or real password is needed.
 
-The tests cover a first plan with unknown resource IDs, each rollout stage, the network boundary, role assignments, image digests and configuration errors. They cannot confirm Azure capacity, routing, permissions or application behavior on the platform. Run the [container crash test](../../README.md#recover-from-a-real-worker-crash) separately to verify the publish guarantee against PostgreSQL.
+The tests cover a first plan with unknown resource IDs, each rollout stage, the network boundary, role assignments, image digests and configuration errors. They cannot confirm Azure capacity, routing, permissions or application behavior on the platform. Run the [container crash test](../../docs/reliability.md#recover-from-a-real-worker-crash) separately to verify the publish guarantee against PostgreSQL.
 
 ## Network and trust boundaries
 

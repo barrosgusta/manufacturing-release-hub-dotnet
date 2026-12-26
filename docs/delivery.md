@@ -1,6 +1,6 @@
 # Delivery from GitHub Actions
 
-**Current limit** — a manually requested candidate can run the three CI jobs and retain a private GitHub artifact for one day. No job can sign in to Azure, push images, run a migration or change Azure resources. The local demo works without any of these settings.
+Only the configured repository’s private `main` branch can run a manual candidate and retain the tested images for one day. Public visibility skips the candidate job. No job can sign in to Azure, push images, run a migration or change Azure resources. The local demo works without any of these settings.
 
 ## What a candidate contains
 
@@ -17,7 +17,7 @@ Run the safeguard tests with Bash, Ruby's standard YAML library, jq and sha256su
 ./scripts/test-terraform.sh
 ```
 
-To exercise the real image handoff, use a clean checkout with [the container test prerequisites](../README.md#recover-from-a-real-worker-crash) and space for a temporary archive. This loads three images into the local Docker engine.
+To exercise the real image handoff, use a clean checkout with [the container test prerequisites](reliability.md#recover-from-a-real-worker-crash) and space for a temporary archive. This loads three images into the local Docker engine.
 
 ```bash
 export RELEASE_HUB_BUNDLE="$(mktemp -d)/candidate"
