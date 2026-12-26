@@ -1,0 +1,17 @@
+<ol class="steps" aria-label="Release progress">
+    @for (var i = 0; i < Labels.Length; i++)
+    {
+        <li class="@(i < Step ? "done" : null)" aria-current="@(i == Step ? "step" : null)">
+            <span aria-hidden="true">
+                @if (i < Step) { <Icon Name="check" /> }
+                else { @(i + 1) }
+            </span>
+            @Labels[i]
+        </li>
+    }
+</ol>
+
+@code {
+    [Parameter, EditorRequired] public int Step { get; set; }
+    private static readonly string[] Labels = ["Import", "Review", "Publish"];
+}

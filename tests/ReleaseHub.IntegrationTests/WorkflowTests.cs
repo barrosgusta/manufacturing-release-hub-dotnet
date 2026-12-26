@@ -20,6 +20,34 @@ public sealed class WorkflowTests : ReleaseIntegrationTest
     }
 
     [Fact]
+    public async Task PortalDistinguishesNewImportsFromMissingAndReviewableReleases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var erp = CreateErpApp(false);
+        using var web = CreateWebApp(erp, TimeProvider.System);
+        using var client = web.CreateClient();
+
+        var start = await client.GetStringAsync("/", ct);
+        Assert.Contains("Load sample", start);
+        Assert.Contains("FRAME-01", start);
+        Assert.Contains("Preview changes", start);
+        Assert.DoesNotContain("Approve and publish", start);
+
+        var missing = await client.GetStringAsync($"/?release={Guid.NewGuid()}", ct);
+        Assert.Contains("Release unavailable", missing);
+        Assert.Contains("Return to the inbox", missing);
+        Assert.DoesNotContain("Preview changes", missing);
+
+        var release = await ImportAsync(client, BomPlanner.Read(DemoData.ImportJson), ct);
+        var review = await client.GetStringAsync($"/?release={release.Id}", ct);
+        Assert.Contains("ERP qty", review);
+        Assert.Contains("New qty", review);
+        Assert.Contains("Maintained in ERP", review);
+        Assert.Contains("Approve and publish", review);
+        Assert.DoesNotContain("Publish history", review);
+    }
+
+    [Fact]
     public async Task InboxFiltersPagesWithTiedTimestampsAndMovesApprovedItemsToHistory()
     {
         var ct = TestContext.Current.CancellationToken;

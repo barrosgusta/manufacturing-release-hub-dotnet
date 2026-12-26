@@ -1,0 +1,50 @@
+@inject ReleaseAuthentication Authentication
+
+<button class="skip-link" type="button" @onclick="SkipAsync">Skip to workspace</button>
+<header class="topbar">
+    <div class="shell bar-content" data-enhance-nav="false">
+        <a class="brand" href="/" aria-label="Manufacturing Release Hub home">
+            <img src="release-hub.svg" width="32" height="32" alt="" />Release Hub
+        </a>
+        <nav class="portal-nav" aria-label="Workspace">
+            <AuthorizeView Policy="@ReleaseAccess.Import">
+                <a href="/?view=import" aria-current="@(Importing ? "page" : null)"><Icon Name="import" />New import</a>
+            </AuthorizeView>
+            <a href="/?view=inbox" aria-current="@(!Importing && !InOperations ? "page" : null)"><Icon Name="inbox" />Release inbox</a>
+            <a href="/operations" aria-current="@(InOperations ? "page" : null)"><Icon Name="activity" />Operations</a>
+        </nav>
+        <div class="account">
+            @if (Authentication.IsDemo)
+            {
+                <span class="environment"><span aria-hidden="true"></span>Local demo</span>
+                <span class="avatar" title="@DemoName" aria-hidden="true">@DemoName[0]D</span>
+                <span class="account-name">@DemoName</span>
+            }
+            else
+            {
+                <AuthorizeView><span class="account-name">@(context.User.Identity?.Name ?? "Entra user")</span></AuthorizeView>
+                <form method="post" action="/auth/logout">
+                    <AntiforgeryToken />
+                    <button type="submit" class="button secondary">Sign out</button>
+                </form>
+            }
+        </div>
+    </div>
+</header>
+<main id="workspace" @ref="workspace" class="shell workspace" tabindex="-1">
+    @ChildContent
+</main>
+
+@code {
+    [Parameter] public bool InOperations { get; set; }
+    [Parameter] public bool Importing { get; set; }
+    [Parameter, EditorRequired] public RenderFragment ChildContent { get; set; } = default!;
+    private ElementReference workspace;
+    private string DemoName => InOperations ? DemoData.Operator : Importing ? DemoData.Importer : DemoData.Reviewer;
+
+    private async Task SkipAsync()
+    {
+        try { await workspace.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+}

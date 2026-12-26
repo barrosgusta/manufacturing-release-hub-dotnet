@@ -1,22 +1,29 @@
-<details class="panel history">
-    <summary>Publish history <span>@Release.Attempts.Count @(Release.Attempts.Count == 1 ? "attempt" : "attempts")</span></summary>
+<details class="panel history" open>
+    <summary class="panel-header">
+        <span class="panel-title"><Icon Name="activity" />Publish history</span>
+        <span class="attempt-count">@Release.Attempts.Count @(Release.Attempts.Count == 1 ? "attempt" : "attempts")<Icon Name="chevron" /></span>
+    </summary>
     <div class="panel-content" aria-live="polite">
+        @if (Release.ReconciledAt is not null)
+        {
+            <p class="receipt"><Icon Name="check-circle" />ERP receipt recovered</p>
+        }
         @if (Release.Attempts.Count == 0)
         {
-            <p class="empty">@(Release.ApprovedAt is null ? "Delivery starts after approval." : "Waiting for the publishing worker.")</p>
+            <p class="empty">Waiting for the publishing worker.</p>
         }
         else
         {
-            <ol class="attempts">
+            <ol class="timeline attempts">
                 @foreach (var attempt in Release.Attempts)
                 {
-                    <li @key="attempt.Number">
+                    <li @key="attempt.Number" class="@ReleaseStatus.Css(attempt.Outcome)">
                         <span class="attempt-number">@attempt.Number</span>
-                        <div>
+                        <div class="event">
                             <strong>@attempt.Outcome</strong>
-                            @if (attempt.Detail is not null) { <p>@attempt.Detail</p> }
                             <time datetime="@attempt.StartedAt.ToString("O")">@attempt.StartedAt.ToString("HH:mm:ss") UTC</time>
                         </div>
+                        @if (attempt.Detail is not null) { <p>@attempt.Detail</p> }
                     </li>
                 }
             </ol>
@@ -25,6 +32,5 @@
 </details>
 
 @code {
-    [Parameter, EditorRequired]
-    public ReleaseDetails Release { get; set; } = default!;
+    [Parameter, EditorRequired] public ReleaseDetails Release { get; set; } = default!;
 }

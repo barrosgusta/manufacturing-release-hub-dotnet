@@ -93,7 +93,7 @@ In [Entra mode](docs/entra-id.md), the Blazor portal uses OpenID Connect and a s
 ### Review a release
 
 1. Preview the sample and open **Release inbox**. Approvers see **Ready for me**, which excludes their own imports. Select **Refresh** to check for new work.
-2. Open the assembly and compare quantities. Select **Approve and publish**. The audit trail shows who imported the revision, who approved it and how each delivery attempt ended. Expand **Publish history** for attempt numbers and start times.
+2. Open the assembly and compare quantities. Select **Approve and publish**. The audit trail shows who imported the revision, who approved it and how each delivery attempt ended. After approval, **Publish history** shows each attempt, its start time and the outcome.
 3. Return to **All releases** and filter by **Published**. Search by assembly or revision. Each page contains up to ten releases, newest first.
 
 The API exposes the same list at `GET /api/releases?q=frame&status=Ready&page=1`. Omit `status` for all releases. Supported values are `Ready` (approvers only), `InReview`, `Pending`, `Publishing`, `NeedsReconciliation`, `Failed` and `Published`. The list query projects summary fields in PostgreSQL. Use `GET /api/releases/{id}` for the full plan, attempts and ordered audit entries.

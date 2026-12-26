@@ -44,6 +44,11 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         var firstAttempt = Assert.Single(waiting.Attempts);
         Assert.Equal("Retry scheduled", firstAttempt.Outcome);
         Assert.Contains("503", firstAttempt.Detail);
+        var inProgress = await webApi.GetStringAsync($"/?release={release.Id}", ct);
+        Assert.Contains("Publish history", inProgress);
+        Assert.Contains("Retry scheduled", inProgress);
+        Assert.DoesNotContain("Approve and publish", inProgress);
+        Assert.DoesNotContain("ERP version 2 confirmed", inProgress);
         Assert.False(await dispatcher.DispatchNextAsync(ct));
 
         clock.Advance(TimeSpan.FromSeconds(3));
@@ -59,6 +64,11 @@ public sealed class PublishRecoveryTests : ReleaseIntegrationTest
         Assert.Equal(DemoData.Reviewer, published.Audit[1].Actor);
         Assert.Equal("Publishing worker", published.Audit[3].Actor);
         Assert.Equal(firstReceipt, Assert.Single(await ReceiptsAsync(erpApi, ct)));
+        var delivered = await webApi.GetStringAsync($"/?release={release.Id}", ct);
+        Assert.Contains("ERP version 2 confirmed", delivered);
+        Assert.Contains("2 attempts", delivered);
+        Assert.Contains("Retry scheduled", delivered);
+        Assert.DoesNotContain("Approve and publish", delivered);
 
         var actual = await erpApi.GetFromJsonAsync<ErpAssembly>($"api/assemblies/{DemoData.AssemblyId}", ct);
         Assert.NotNull(actual);

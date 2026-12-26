@@ -2,6 +2,7 @@ using System.Data.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.JSInterop;
 using ReleaseHub.Web.Security;
 
 namespace ReleaseHub.Web.Components;
@@ -20,6 +21,8 @@ public partial class PublishingQueue
     private string? Notice { get; set; }
     private ReleaseActor? Operator { get; set; }
     private OperationRow? Selected { get; set; }
+    private ElementReference reasonField;
+    private bool focusReason;
     private string Reason { get; set; } = "";
 
     protected override async Task OnInitializedAsync()
@@ -87,9 +90,20 @@ public partial class PublishingQueue
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusReason && Selected is not null)
+        {
+            focusReason = false;
+            try { await reasonField.FocusAsync(); }
+            catch (JSDisconnectedException) { }
+        }
+    }
+
     private void Begin(OperationRow row)
     {
         Selected = row;
+        focusReason = true;
         Reason = "";
         Notice = null;
     }
@@ -132,12 +146,12 @@ public partial class PublishingQueue
         await RefreshAsync();
     }
 
-    private static (string Key, string Label, int Count)[] Metrics(OperationsSnapshot data) =>
+    private static (string Key, string Label, string Icon, int Count)[] Metrics(OperationsSnapshot data) =>
     [
-        ("reconciliation", "Unconfirmed", data.Reconciliation),
-        ("failed", "Failed", data.Failed),
-        ("active", "In progress", data.Active),
-        ("published", "Published", data.Published)
+        ("reconciliation", "Unconfirmed", "alert", data.Reconciliation),
+        ("failed", "Failed", "failed", data.Failed),
+        ("active", "In progress", "clock", data.Active),
+        ("published", "Published", "check-circle", data.Published)
     ];
 
     private string PageUrl(int page) => $"/operations?filter={Snapshot!.Filter}&page={page}";

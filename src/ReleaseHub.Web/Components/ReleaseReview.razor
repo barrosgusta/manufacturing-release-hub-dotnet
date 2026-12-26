@@ -1,0 +1,111 @@
+<div class="page-header">
+    <div>
+        <div class="release-title">
+            <h1>@Release.AssemblyId</h1>
+            <span class="revision">Rev @Release.Revision</span>
+            <span class="status @ReleaseStatus.Css(Release.Status)" role="status">@ReleaseStatus.Text(Release.Status)</span>
+        </div>
+        <p>Compared with ERP version @Release.Plan.ExpectedVersion · Imported by @(Release.ImportedBy ?? "Unknown")</p>
+    </div>
+    <ReleaseSteps Step="@(Release.ApprovedAt is null ? 1 : Release.ErpVersion is null ? 2 : 3)" />
+</div>
+
+@if (Release.Status is "Failed" or "NeedsReconciliation")
+{
+    <div class="callout @(Release.Status == "Failed" ? "error" : "warning")" role="alert">
+        <Icon Name="alert" />
+        <span>@Release.Error <a href="/operations">View in Operations</a></span>
+    </div>
+}
+<div class="release-grid">
+    <section class="panel review" aria-labelledby="review-heading">
+        <div class="panel-header">
+            <h2 id="review-heading"><Icon Name="list" />Component changes</h2>
+            <span class="line-total">@Release.Plan.Changes.Count @(Release.Plan.Changes.Count == 1 ? "line" : "lines")</span>
+        </div>
+        <table class="diff">
+            <caption class="sr-only">Bill of materials diff</caption>
+            <thead>
+                <tr><th scope="col">Component</th><th scope="col">Change</th>
+                    <th scope="col" class="quantity">ERP qty</th><th scope="col" class="quantity">New qty</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var change in Release.Plan.Changes)
+                {
+                    var line = (change.After ?? change.Before)!;
+                    <tr @key="line.Id">
+                        <th scope="row">
+                            <strong>@line.PartNumber</strong>
+                            <small>@LineNote(line)</small>
+                            @if (change is { Kind: "Update", Before: { } previous } &&
+                                (previous.PartNumber != line.PartNumber || previous.ParentId != line.ParentId))
+                            {
+                                <small>Previously @previous.PartNumber · @(previous.ParentId is { } parent ? $"Child of {parent}" : "Top-level component")</small>
+                            }
+                        </th>
+                        <td><span class="change @change.Kind.ToLowerInvariant()"><Icon Name="@ChangeIcon(change.Kind)" />@change.Kind</span></td>
+                        <td class="quantity" data-label="ERP qty">@FormatQuantity(change.Before?.Quantity)</td>
+                        <td class="quantity" data-label="New qty">@FormatQuantity(change.After?.Quantity)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <div class="panel-footer">
+            @if (Release.ApprovedAt is null && Reviewer is not null && Release.ApprovalRestriction(Reviewer) is { } reason)
+            {
+                <span>@reason</span>
+            }
+            else if (Release.ApprovedAt is null && Reviewer is not null)
+            {
+                <span>Reviewing as <strong>@Reviewer.DisplayName</strong></span>
+                <button class="button primary" disabled="@Busy" @onclick="OnApprove">
+                    <Icon Name="check" />@(Busy ? "Approving…" : "Approve and publish")
+                </button>
+            }
+            else if (Release.ApprovedAt is null)
+            {
+                <span>@(CanImport ? "Sent to the approval inbox." : "Awaiting approval")</span>
+            }
+            else
+            {
+                <span>Approved by <strong>@Release.ApprovedBy</strong></span>
+                @if (Release.ErpVersion is { } version)
+                {
+                    <strong class="receipt"><Icon Name="check-circle" />ERP version @version confirmed</strong>
+                }
+            }
+        </div>
+    </section>
+
+    <div class="side-panels">
+        @if (Release.ApprovedAt is not null)
+        {
+            <PublishHistory Release="Release" />
+        }
+        <AuditTrail Release="Release" />
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ReleaseDetails Release { get; set; } = default!;
+    [Parameter] public ReleaseActor? Reviewer { get; set; }
+    [Parameter] public bool CanImport { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback OnApprove { get; set; }
+
+    private static string ChangeIcon(string kind) => kind switch
+    {
+        "Add" => "plus",
+        "Remove" => "minus",
+        "Update" => "edit",
+        _ => "lock"
+    };
+
+    private static string LineNote(ErpLine line) =>
+        line.ManagedByImport
+            ? line.ParentId is { } parent ? $"{line.Id} · Child of {parent}" : line.Id
+            : $"{line.Id} · Maintained in ERP";
+
+    private static string FormatQuantity(decimal? quantity) =>
+        quantity?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "—";
+}

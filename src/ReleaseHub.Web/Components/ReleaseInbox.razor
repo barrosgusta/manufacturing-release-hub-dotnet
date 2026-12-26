@@ -9,13 +9,15 @@
             <a href="/?view=inbox&status=Ready" aria-current="@(IsReady ? "page" : null)">Ready for me</a>
         }
         <a href="/?view=inbox" aria-current="@(!IsReady ? "page" : null)">All releases</a>
-        <a class="reload" href="@Navigation.Uri" data-enhance-nav="false">Refresh</a>
+        <a class="reload" href="@Navigation.Uri" data-enhance-nav="false"><Icon Name="refresh" />Refresh</a>
     </nav>
 
     <form class="search-bar" method="get" action="/" role="search">
         <input type="hidden" name="view" value="inbox" />
-        <label>Assembly or revision
-            <input type="search" name="q" maxlength="50" value="@Query" placeholder="Search releases" />
+        <label class="search-field">
+            <span class="sr-only">Assembly or revision</span>
+            <Icon Name="search" />
+            <input type="search" name="q" maxlength="50" value="@Query" placeholder="Search by assembly or revision" />
         </label>
         @if (IsReady)
         {
@@ -23,9 +25,9 @@
         }
         else
         {
-            <label>Status
+            <label><span class="sr-only">Status</span>
                 <select name="status">
-                    <option value="">Any status</option>
+                    <option value="">All statuses</option>
                     <option value="InReview" selected="@(Filter == ReleaseDirectory.InReview)">In review</option>
                     @foreach (var state in Enum.GetValues<PublishState>())
                     {
@@ -49,6 +51,7 @@
     else if (Result.Items.Count == 0)
     {
         <div class="panel-content empty-inbox" role="status">
+            <Icon Name="inbox" />
             @if (Result.Total > 0)
             {
                 <p>This page has no releases. <a href="@PageUrl(1)">Go to the first page</a></p>
@@ -79,7 +82,7 @@
                 {
                     <tr @key="item.Id">
                         <td>
-                            <a href="/?release=@item.Id">@item.AssemblyId · @item.Revision</a>
+                            <a href="/?release=@item.Id">@item.AssemblyId <span class="revision">@item.Revision</span></a>
                             <small>@item.Id.ToString("N")[..8]</small>
                         </td>
                         <td data-label="Imported by">@(item.ImportedBy ?? "Unknown")</td>

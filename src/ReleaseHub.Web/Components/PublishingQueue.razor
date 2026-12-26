@@ -11,9 +11,9 @@
     <div class="ops-update">
         @if (Snapshot is not null)
         {
-            <span>Updated @Snapshot.AsOf.ToString("HH:mm:ss") UTC</span>
+            <span>@(Selected is null ? $"Updated {Snapshot.AsOf:HH:mm:ss} UTC" : "Auto-refresh paused")</span>
         }
-        <button class="button secondary" disabled="@(Busy || Selected is not null)" @onclick="RefreshAsync">Refresh</button>
+        <button class="button secondary" disabled="@(Busy || Selected is not null)" @onclick="RefreshAsync"><Icon Name="refresh" />Refresh</button>
     </div>
 </div>
 
@@ -32,14 +32,14 @@
         {
             <a class="panel @metric.Key" href="/operations?filter=@metric.Key"
                aria-current="@(data.Filter == metric.Key ? "page" : null)">
-                <span>@metric.Label</span><strong>@metric.Count</strong>
+                <span><Icon Name="@metric.Icon" />@metric.Label</span><strong>@metric.Count</strong>
             </a>
         }
     </nav>
     <section class="panel queue" aria-labelledby="queue-heading">
         <div class="panel-header">
             <div>
-                <h2 id="queue-heading">@QueueHeading(data.Filter) · @data.Total</h2>
+                <h2 id="queue-heading">@QueueHeading(data.Filter) <span class="total">@data.Total</span></h2>
                 <p>@(Operator is null ? "Read-only access. Operators can request recovery."
                     : $"Recovery requests are recorded as {Operator.DisplayName}.")</p>
             </div>
@@ -57,12 +57,14 @@
                 }
                 else if (data.Filter == "attention")
                 {
-                    <h2>No releases need attention</h2>
+                    <Icon Name="check-circle" />
+                    <h3>No releases need attention</h3>
                     <p>Failed deliveries and unconfirmed ERP receipts will appear here.</p>
                 }
                 else
                 {
-                    <p>No releases in this queue.</p>
+                    <Icon Name="inbox" />
+                    <h3>No releases in this queue</h3>
                 }
             </div>
         }
@@ -83,11 +85,11 @@
                     @if (Operator is not null && row.AvailableAction is not null)
                     {
                         <button class="button secondary" disabled="@(Busy || Selected is not null)"
-                                @onclick="() => Begin(row)">@ActionLabel(row)</button>
+                                aria-expanded="@(Selected?.ReleaseId == row.ReleaseId ? "true" : "false")" @onclick="() => Begin(row)">@ActionLabel(row)</button>
                     }
                     else
                     {
-                        <a class="button secondary" href="/?release=@row.ReleaseId">View release</a>
+                        <a class="button secondary" href="/?release=@row.ReleaseId">View release<Icon Name="arrow" /></a>
                     }
                 </div>
                 @if (Selected?.ReleaseId == row.ReleaseId)
@@ -98,7 +100,7 @@
                             ? "The worker will look up the receipt by release ID. The ERP will receive no new publish request."
                             : "The worker will retry the approved revision once using its original release ID.")</p>
                         <label for="reason">Reason for recovery</label>
-                        <input id="reason" required maxlength="@RecoveryRequest.MaxReasonLength"
+                        <input id="reason" @ref="reasonField" required maxlength="@RecoveryRequest.MaxReasonLength"
                                @bind="Reason" @bind:event="oninput" disabled="@Busy" aria-describedby="reason-hint" />
                         <small id="reason-hint">Visible in the audit trail. Leave out secrets and personal information.</small>
                         <div class="workspace-nav">

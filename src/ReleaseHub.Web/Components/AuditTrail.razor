@@ -1,17 +1,19 @@
 <section class="panel" aria-labelledby="audit-heading">
-    <div class="panel-header"><h2 id="audit-heading">Audit trail</h2></div>
+    <div class="panel-header"><h2 id="audit-heading"><Icon Name="history" />Audit trail</h2></div>
     <div class="panel-content" aria-live="polite">
         @if (Release.Audit.Count == 0 || Release.Audit[0].Action != "Imported")
         {
             <p class="empty">This release predates audit tracking. Earlier events are unavailable.</p>
         }
-        <ol class="audit">
+        <ol class="timeline audit">
             @foreach (var entry in Release.Audit)
             {
-                <li>
-                    <strong>@entry.Action</strong>
+                <li class="@ReleaseStatus.Css(entry.Action)">
+                    <div class="event">
+                        <strong>@entry.Action</strong>
+                        <time datetime="@entry.OccurredAt.ToString("O")">@entry.OccurredAt.ToString("dd MMM · HH:mm:ss") UTC</time>
+                    </div>
                     <span>@entry.Actor</span>
-                    <time datetime="@entry.OccurredAt.ToString("O")">@entry.OccurredAt.ToString("dd MMM yyyy · HH:mm:ss") UTC</time>
                     @if (entry.Detail is not null) { <p>@entry.Detail</p> }
                 </li>
             }

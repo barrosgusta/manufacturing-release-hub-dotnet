@@ -9,147 +9,119 @@
 @inject IAuthorizationService Authorization
 @inject ReleaseAuthentication Authentication
 
-<PageTitle>Manufacturing Release Hub</PageTitle>
+<PageTitle>@(Current?.AssemblyId ?? (ShowInbox ? "Release inbox" : "New import")) · Manufacturing Release Hub</PageTitle>
 
-<PortalHeader />
-
-<main class="shell workspace">
-    <div class="page-header">
-        <div>
-            <h1>@(ShowInbox ? "Release inbox" : "Assembly releases")</h1>
-            <p>@(ShowInbox ? "Find a revision, review its changes and track delivery to the ERP."
-                : Current is null ? "Prepare a bill of materials for independent review."
-                : "Review changes and follow this revision through publication.")</p>
-        </div>
-        <nav class="workspace-nav" aria-label="Releases">
-            @if (!ShowInbox)
-            {
-                <a class="button secondary" href="@InboxUrl">Release inbox</a>
-            }
-            @if ((ShowInbox || Current is not null) && CanImport)
-            {
-                <a class="button primary" href="/?view=import">New import</a>
-            }
-        </nav>
-    </div>
-
-    @if (Error is not null)
+<PortalShell Importing="Importing">
+    @if (Error is not null && !Importing)
     {
-        <div class="callout error" role="alert">@Error</div>
+        <div class="callout error" role="alert"><Icon Name="alert" /> @Error</div>
     }
 
-    @if (Current is { Status: "Failed", Error: { } failure })
+    @if (Current is not null)
     {
-        <div class="callout error" role="alert">@failure</div>
+        <ReleaseReview Release="Current" Reviewer="Reviewer" CanImport="CanImport" Busy="Busy" OnApprove="ApproveAsync" />
     }
-    else if (Current is { Status: "NeedsReconciliation", Error: { } waiting })
+    else if (ReleaseId is not null)
     {
-        <div class="callout notice">@waiting</div>
-    }
-
-    @if (ReleaseId is not null && Current is null && Error is null)
-    {
-        <p role="status">Loading release…</p>
+        @if (Error is null)
+        {
+            <p role="status">Loading release…</p>
+        }
+        else
+        {
+            <h1>Release unavailable</h1>
+            <a href="/?view=inbox" class="button secondary">Return to the inbox</a>
+        }
     }
     else if (ShowInbox)
     {
+        <div class="page-header">
+            <div>
+                <h1>Release inbox</h1>
+                <p>Review imported revisions and track delivery to the ERP.</p>
+            </div>
+            @if (CanImport)
+            {
+                <a class="button primary" href="/?view=import"><Icon Name="plus" />New import</a>
+            }
+        </div>
         <ReleaseInbox @key="Navigation.Uri" Reviewer="Reviewer" DefaultToReady="@(View is null && CanApprove)" />
-    }
-    else if (Current is null)
-    {
-        <section class="panel import-panel" aria-labelledby="import-heading">
-            <div class="panel-header">
-                <div>
-                    <h2 id="import-heading">Import a bill of materials</h2>
-                    <p>Upload a JSON file or use the fictional frame assembly.</p>
-                    @if (Authentication.IsDemo)
-                    {
-                        <p>Import as @DemoData.Importer, then review as @DemoData.Reviewer.</p>
-                    }
-                </div>
-                <button class="button secondary" disabled="@Busy" @onclick="LoadSampleAsync">Load sample</button>
-            </div>
-            <div class="panel-content import-form">
-                <label class="field-label" for="bom-file">JSON file</label>
-                <InputFile id="bom-file" accept=".json,application/json" disabled="@Busy" OnChange="ReadFileAsync" />
-                <label class="field-label" for="bom-json">BOM JSON</label>
-                <textarea id="bom-json" spellcheck="false" rows="11" @ref="bomEditor" placeholder="Paste a bill of materials document"></textarea>
-                <div class="actions">
-                    <button class="button primary" @onclick="ImportAsync" disabled="@Busy">
-                        @(Busy ? "Preparing preview…" : "Preview changes")
-                    </button>
-                </div>
-            </div>
-        </section>
     }
     else
     {
+        <div class="page-header">
+            <div>
+                <h1>New import</h1>
+                <p>Compare a bill of materials with the current ERP assembly.</p>
+            </div>
+            <ReleaseSteps Step="0" />
+        </div>
         <div class="release-grid">
-            <section class="panel" aria-labelledby="review-heading">
+            <section class="panel import-panel" aria-labelledby="import-heading">
                 <div class="panel-header">
-                    <div>
-                        <h2 id="review-heading">@Current.AssemblyId</h2>
-                        <p>Revision @Current.Revision · Compared with ERP version @Current.Plan.ExpectedVersion</p>
-                    </div>
-                    <span class="status @ReleaseStatus.Css(Current.Status)" role="status">@ReleaseStatus.Text(Current.Status)</span>
+                    <h2 id="import-heading"><Icon Name="file" />Bill of materials</h2>
+                    <span class="file-type">JSON</span>
                 </div>
-                <div class="table-wrap">
-                    <table>
-                        <caption class="sr-only">Bill of materials diff</caption>
-                        <thead><tr><th scope="col">Change</th><th scope="col">Component</th><th scope="col">Quantity</th></tr></thead>
-                        <tbody>
-                            @foreach (var change in Current.Plan.Changes)
-                            {
-                                var line = (change.After ?? change.Before)!;
-                                <tr @key="line.Id">
-                                    <td><span class="change @change.Kind.ToLowerInvariant()">@change.Kind</span></td>
-                                    <td>
-                                        <strong>@line.PartNumber</strong>
-                                        <small>@LineNote(line)</small>
-                                        @if (change is { Kind: "Update", Before: { } previous } &&
-                                            (previous.PartNumber != line.PartNumber || previous.ParentId != line.ParentId))
-                                        {
-                                            <small>Previously @previous.PartNumber · @(previous.ParentId is { } parent ? $"Child of {parent}" : "Top-level component")</small>
-                                        }
-                                    </td>
-                                    <td class="quantity">@FormatQuantity(change.Before?.Quantity) <span aria-hidden="true">→</span> @FormatQuantity(change.After?.Quantity)</td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
+                <div class="panel-content">
+                    <label class="dropzone">
+                        <InputFile id="bom-file" @key="fileVersion" accept=".json,application/json"
+                                   disabled="@Busy" OnChange="ReadFileAsync" aria-label="Choose a BOM JSON file"
+                                   aria-describedby="upload-size" />
+                        <span class="upload-icon"><Icon Name="upload" /></span>
+                        <span><strong>Drop a JSON file here</strong> or <span class="browse">browse</span>
+                            <small id="upload-size">Up to @(MaxBomBytes / 1024) KB</small>
+                        </span>
+                    </label>
+
+                    <div class="editor-toolbar">
+                        <label for="bom-json">BOM JSON</label>
+                        <button class="text-button" disabled="@Busy" @onclick="ClearEditorAsync"><Icon Name="clear" />Clear</button>
+                    </div>
+                    <div class="editor">
+                        <span class="line-numbers" aria-hidden="true">1</span>
+                        <textarea id="bom-json" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"
+                                  @ref="bomEditor" readonly="@Busy" rows="9" aria-invalid="@(Error is not null ? "true" : null)"
+                                  aria-describedby="@(Error is null ? null : "editor-error")"
+                                  placeholder="Paste your JSON here…"></textarea>
+                    </div>
+                    @if (Error is not null)
+                    {
+                        <div class="callout error" id="editor-error" role="alert"><Icon Name="alert" />@Error</div>
+                    }
                 </div>
                 <div class="panel-footer">
-                    @if (Current.ApprovedAt is null && Reviewer is not null && Current.ApprovalRestriction(Reviewer) is { } reason)
-                    {
-                        <span>@reason</span>
-                    }
-                    else if (Current.ApprovedAt is null && CanApprove)
-                    {
-                        <span>Reviewing as @DisplayName</span>
-                        <button class="button primary" disabled="@Busy" @onclick="ApproveAsync">Approve and publish</button>
-                    }
-                    else if (Current.ApprovedAt is null)
-                    {
-                        <span>@(CanImport ? "Sent to the approval inbox." : "Awaiting approval")</span>
-                    }
-                    else
-                    {
-                        <span>Approved by <strong>@Current.ApprovedBy</strong></span>
-                        @if (Current.ErpVersion is { } version)
-                        {
-                            <span>Published as ERP version <strong>@version</strong>@(Current.ReconciledAt is not null ? " · ERP receipt recovered" : "")</span>
-                        }
-                    }
+                    <span class="document-info"><span role="status"></span><span class="document-size">No document loaded</span></span>
+                    <button class="button primary" @onclick="ImportAsync" disabled="@Busy">
+                        @(Busy ? "Preparing preview…" : "Preview changes")<Icon Name="arrow" />
+                    </button>
                 </div>
             </section>
 
-            <div class="side-panels">
-                <AuditTrail Release="Current" />
-                <PublishHistory Release="Current" />
-            </div>
+            <aside class="panel sample-panel" aria-labelledby="sample-heading">
+                <div class="panel-header">
+                    <h2 id="sample-heading"><Icon Name="box" />Sample assembly</h2>
+                </div>
+                <img src="frame-assembly.svg" alt="Technical drawing of the sample frame with four uprights and a crossbar kit" />
+                <div class="sample-content">
+                    <div class="sample-title"><strong>@Sample.AssemblyId</strong><span class="revision">Rev @Sample.Revision</span></div>
+                    <ul>
+                        @foreach (var line in Sample.Lines)
+                        {
+                            <li><span>@line.Id</span>@line.PartNumber<span>× @line.Quantity</span></li>
+                        }
+                    </ul>
+                    <button class="button tinted" disabled="@Busy" @onclick="LoadSampleAsync">
+                        <Icon Name="sample" />Load sample
+                    </button>
+                </div>
+            </aside>
         </div>
+        @if (Authentication.IsDemo)
+        {
+            <p class="demo-note"><Icon Name="activity" /> Import as @DemoData.Importer, then review as @DemoData.Reviewer. Approval publishes to the local mock ERP.</p>
+        }
     }
-</main>
+</PortalShell>
 
 @code {
     [CascadingParameter]
@@ -161,10 +133,13 @@
     [SupplyParameterFromQuery(Name = "view")]
     public string? View { get; set; }
 
+    private static readonly BomImport Sample = BomPlanner.Read(DemoData.ImportJson);
     private const int MaxBomBytes = 64 * 1024;
     private readonly CancellationTokenSource stopping = new();
     private Task? poll;
     private ElementReference bomEditor;
+    private bool editorReady;
+    private int fileVersion;
     private Task<IJSObjectReference>? editorModule;
     private string? Error { get; set; }
     private bool Busy { get; set; }
@@ -174,8 +149,7 @@
     private bool CanApprove => Reviewer is not null;
     private bool ShowInbox => Current is null &&
         (!CanImport || View == "inbox" || (CanApprove && !Authentication.IsDemo && View != "import"));
-    private string InboxUrl => CanApprove ? "/?view=inbox&status=Ready" : "/?view=inbox";
-    private string? DisplayName { get; set; }
+    private bool Importing => ReleaseId is null && Current is null && !ShowInbox;
 
     // Blazor event handlers run on the circuit and do not pass through API authorization.
     private async Task<ReleaseActor?> RequireAsync(string policy)
@@ -199,7 +173,6 @@
             Current = null;
             return;
         }
-        DisplayName = actor.DisplayName;
         var user = (await Session).User;
         CanImport = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Import)).Succeeded;
         Reviewer = (await Authorization.AuthorizeAsync(user, ReleaseAccess.Approve)).Succeeded
@@ -216,10 +189,28 @@
         }
     }
 
-    protected override void OnAfterRender(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
             poll = PollAsync(stopping.Token);
+        if (!Importing)
+        {
+            editorReady = false;
+            return;
+        }
+        if (editorReady)
+            return;
+        try
+        {
+            var module = await GetEditorModuleAsync();
+            await module.InvokeVoidAsync("initialize", stopping.Token, bomEditor);
+            editorReady = true;
+        }
+        catch (JSDisconnectedException) { }
+        catch (JSException error)
+        {
+            Logger.LogWarning(error, "Could not initialize the BOM editor.");
+        }
     }
 
     private async Task<IJSObjectReference> GetEditorModuleAsync()
@@ -241,12 +232,12 @@
         }
     }
 
-    private async Task SetEditorTextAsync(string value)
+    private async Task SetEditorTextAsync(string value, string source)
     {
         try
         {
             var module = await GetEditorModuleAsync();
-            await module.InvokeVoidAsync("setText", stopping.Token, bomEditor, value);
+            await module.InvokeVoidAsync("setText", stopping.Token, bomEditor, value, source);
         }
         catch (JSDisconnectedException) { }
         catch (JSException error)
@@ -256,13 +247,19 @@
         }
     }
 
+    private Task ClearEditorAsync()
+    {
+        Error = null;
+        return SetEditorTextAsync("", "");
+    }
+
     private async Task LoadSampleAsync()
     {
         if (await RequireAsync(ReleaseAccess.Import) is null)
             return;
         Busy = true;
         Error = null;
-        try { await SetEditorTextAsync(DemoData.ImportJson); }
+        try { await SetEditorTextAsync(DemoData.ImportJson, "Sample loaded"); }
         finally { Busy = false; }
     }
 
@@ -274,14 +271,23 @@
         Error = null;
         try
         {
+            if (change.FileCount != 1)
+                throw new ReleaseRuleException("Choose one JSON file at a time.");
+            if (change.File.Size == 0)
+                throw new ReleaseRuleException("This file is empty. Choose a JSON document.");
             if (change.File.Size > MaxBomBytes)
                 throw new ReleaseRuleException("Choose a BOM document of 64 KB or smaller.");
             var json = await ReadBomTextAsync(change.File.OpenReadStream(MaxBomBytes, stopping.Token), stopping.Token);
-            await SetEditorTextAsync(json);
+            await SetEditorTextAsync(json, "File loaded");
         }
         catch (ReleaseRuleException error) { Error = error.Message; }
         catch (IOException) { Error = "Could not read the selected document. Select the file again."; }
-        finally { Busy = false; }
+        finally
+        {
+            // Remount the input so the same file can be selected again after editing it.
+            fileVersion++;
+            Busy = false;
+        }
     }
 
     private async Task ImportAsync()
@@ -294,17 +300,22 @@
         try
         {
             var module = await GetEditorModuleAsync();
+            if (!await module.InvokeAsync<bool>("hasContent", stopping.Token, bomEditor))
+                throw new ReleaseRuleException("Upload a file, paste JSON or load the sample before previewing.");
             await using var reference = await module.InvokeAsync<IJSStreamReference>("openText", stopping.Token, bomEditor);
             if (reference.Length > MaxBomBytes)
                 throw new ReleaseRuleException("Enter a BOM document of 64 KB or smaller.");
-            if (reference.Length == 0)
-                throw new ReleaseRuleException("Enter a BOM document.");
 
             var json = await ReadBomTextAsync(await reference.OpenReadStreamAsync(MaxBomBytes, stopping.Token), stopping.Token);
             Current = await Releases.ImportAsync(BomPlanner.Read(json), actor, stopping.Token);
             Navigation.NavigateTo($"/?release={Current.Id}", replace: true);
         }
-        catch (JsonException) { Error = "Enter valid BOM JSON."; }
+        catch (JsonException error)
+        {
+            Error = error.LineNumber is { } line
+                ? $"Check the JSON on line {line + 1}. Make sure the syntax and field types are correct."
+                : "Enter valid BOM JSON.";
+        }
         catch (ReleaseRuleException error) { Error = error.Message; }
         catch (IOException) { Error = "Could not read the BOM document. Try again."; }
         catch (JSDisconnectedException) { }
@@ -382,14 +393,6 @@
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
-
-    private static string LineNote(ErpLine line) =>
-        line.ManagedByImport
-            ? line.ParentId is { } parent ? $"{line.Id} · Child of {parent}" : line.Id
-            : $"{line.Id} · Maintained in ERP";
-
-    private static string FormatQuantity(decimal? quantity) =>
-        quantity?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "—";
 
     public async ValueTask DisposeAsync()
     {

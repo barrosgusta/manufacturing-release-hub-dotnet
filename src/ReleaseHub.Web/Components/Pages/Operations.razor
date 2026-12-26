@@ -4,11 +4,9 @@
 @inject NavigationManager Navigation
 
 <PageTitle>Operations · Manufacturing Release Hub</PageTitle>
-<PortalHeader InOperations="true" />
-
-<main class="shell workspace">
+<PortalShell InOperations="true">
     <PublishingQueue @key="Navigation.Uri" Filter="@Filter" Page="@Page" />
-</main>
+</PortalShell>
 
 @code {
     [SupplyParameterFromQuery(Name = "filter")] public string? Filter { get; set; }
